@@ -18,7 +18,7 @@ const channels = [
   },
   {
     label: "LinkedIn",
-    value: "in/akshat-mehra",
+    value: "in/akshat-mehra-9a7ab9222",
     href: content.linkedinUrl,
     icon: LinkedInIcon,
     external: true,

@@ -93,13 +93,11 @@ sync. The mobile gallery uses a curated subset defined by `MOBILE_TOOLS` in
 - **Resume:** the Download Resume buttons point to `/resume.pdf`. A one-page PDF
   generated from the content in `content.ts` is included so the CTA works;
   **replace `public/resume.pdf` with the latest real resume before publishing.**
-- **Project links:** `projects[].github` is currently `#` for both projects, so
-  the cards show “Repository link coming soon”. Add the real repository URLs in
-  `src/data/content.ts`.
 - **OG image:** `public/og-image.png` is a 1200×630 placeholder built from the
   wine theme. Swap it if you want a different social preview.
-- **LinkedIn:** `linkedinUrl` and the displayed `in/akshat-mehra` label in
-  `src/components/Contact.tsx` should match the final profile slug.
+- **Project links:** set `projects[].github` in `src/data/content.ts` to the real
+  repository URLs before publishing; both are currently `#`, so the cards show
+  “Repository link coming soon”.
 
 ---
 
