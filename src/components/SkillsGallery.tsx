@@ -1,5 +1,5 @@
 import { useReducedMotion } from "motion/react";
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { Matrix4, Quaternion, Vector3 } from "three";
 import { showcaseTools } from "../data/content";
 import { useRenderActive } from "../hooks/useRenderActive";
@@ -14,10 +14,8 @@ type Pose = {
   position: Vector3;
   quaternion: Quaternion;
   visible: boolean;
-  /** Normalized depth for dimming: 1 = front, 0 = back/hidden edge. */
-  depth: number;
-  /** Scale multiplier for layout-specific sizing. */
-  scale: number;
+  depth: number; // 1 front, 0 back
+  cardScale: number;
 };
 
 type Controls = {
@@ -30,40 +28,51 @@ type Controls = {
   touchAxis: "horizontal" | "vertical" | null;
 };
 
-const CLICK_DISTANCE = 6;
-const FRICTION = 0.92; // per 16ms frame-equivalent, applied with dt
-const TRANSITION_MS = 700;
-const TAU = Math.PI * 2;
-const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
-
-const RING_PALETTE = [
-  "#2a1519",
-  "#3a1a20",
-  "#4a1d26",
-  "#5a232d",
-  "#722F37",
+const FEATURED_NAMES = [
+  "AWS",
+  "Kubernetes",
+  "Docker",
+  "Terraform",
+  "Linux",
+  "Azure DevOps",
+  "Jenkins",
+  "Ansible",
+  "Git",
+  "Python",
+  "Prometheus",
+  "Grafana",
 ] as const;
+
+const FEATURED_TOOLS = FEATURED_NAMES.map((name) => {
+  const found = showcaseTools.find((tool) => tool.name === name);
+  return found ?? { name, logo: name.toLowerCase(), category: "Tool" };
+});
+
+const CARD_W = 140;
+const CARD_H = 210;
+const PERSPECTIVE = 2000;
+const STAGE_MARGIN = 24;
+const TRANSITION_MS = 700;
+const CLICK_DISTANCE = 6;
+const FRICTION = 0.92;
+const TAU = Math.PI * 2;
+
+const WINE_SHADES = ["#2a1519", "#4a1d26", "#3a1a20", "#5a232d"] as const;
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
 }
-
 function easeOutCubic(t: number) {
   return 1 - Math.pow(1 - clamp(t, 0, 1), 3);
 }
-
 function wrapAngle(value: number) {
-  const wrapped = ((value + Math.PI) % TAU + TAU) % TAU - Math.PI;
+  const wrapped = ((((value + Math.PI) % TAU) + TAU) % TAU) - Math.PI;
   return wrapped === -Math.PI ? Math.PI : wrapped;
 }
-
-function metricsFor(viewportWidth: number) {
-  if (viewportWidth >= 1024) return { cardWidth: 104, cardHeight: 138 };
-  if (viewportWidth >= 640) return { cardWidth: 92, cardHeight: 122 };
-  return { cardWidth: 78, cardHeight: 104 };
+function lerp(a: number, b: number, t: number) {
+  return a + (b - a) * t;
 }
 
-// Reusable objects to avoid per-frame allocations.
 const TMP_POS = new Vector3();
 const TMP_SCALE = new Vector3(1, 1, 1);
 const TMP_MAT = new Matrix4();
@@ -72,14 +81,8 @@ const Y_AXIS = new Vector3(0, 1, 0);
 const X_AXIS = new Vector3(1, 0, 0);
 const Z_AXIS = new Vector3(0, 0, 1);
 
-/**
- * Build a quaternion that faces outward from origin for a point on a sphere.
- * Card "front" is +Z in local space; we want local +Z to point along `normal`.
- * CSS Y is down, so we keep that convention consistently.
- */
 function quatFacingOutward(normal: Vector3): Quaternion {
   const n = normal.clone().normalize();
-  // Default forward is +Z.
   const dot = n.z;
   const q = new Quaternion();
   if (dot > 0.9999) {
@@ -94,234 +97,361 @@ function quatFacingOutward(normal: Vector3): Quaternion {
   return q;
 }
 
-/**
- * Quaternion that makes a card face the viewer (+Z) but tilted by `tiltZ` radians
- * around Z (for the RING look) and optionally a slight Y tilt.
- */
 function quatFacingViewer(tiltZ: number): Quaternion {
-  const q = new Quaternion();
-  q.setFromAxisAngle(Z_AXIS, tiltZ);
-  return q;
+  return new Quaternion().setFromAxisAngle(Z_AXIS, tiltZ);
 }
 
-function fibonacciPoint(index: number, count: number): Vector3 {
-  const y = 1 - ((index + 0.5) / count) * 2;
-  const ring = Math.sqrt(Math.max(0, 1 - y * y));
-  const theta = index * GOLDEN_ANGLE;
-  // y is up-positive in math here; caller maps to CSS Y-down.
-  return new Vector3(Math.cos(theta) * ring, y, Math.sin(theta) * ring);
+// Icosahedron vertices (12), normalized.
+function icosahedronVertices(): Vector3[] {
+  const phi = (1 + Math.sqrt(5)) / 2;
+  const verts = [
+    new Vector3(-1, phi, 0),
+    new Vector3(1, phi, 0),
+    new Vector3(-1, -phi, 0),
+    new Vector3(1, -phi, 0),
+    new Vector3(0, -1, phi),
+    new Vector3(0, 1, phi),
+    new Vector3(0, -1, -phi),
+    new Vector3(0, 1, -phi),
+    new Vector3(phi, 0, -1),
+    new Vector3(phi, 0, 1),
+    new Vector3(-phi, 0, -1),
+    new Vector3(-phi, 0, 1),
+  ];
+  return verts.map((v) => v.normalize());
 }
 
-function makePose(
-  position: Vector3,
-  quaternion: Quaternion,
-  visible: boolean,
-  depth: number,
-  scale = 1,
-): Pose {
-  return { position, quaternion, visible, depth: clamp(depth, 0, 1), scale };
+function layoutConfig(layout: Layout) {
+  switch (layout) {
+    case "BARREL":
+      return { radius: 280, cameraTiltX: -8 * (Math.PI / 180), cardScale: 1, visibleCount: 12 };
+    case "HELIX":
+      return { radius: 280, cameraTiltX: 0, cardScale: 1, visibleCount: 12 };
+    case "RING":
+      return { radius: 470, cameraTiltX: 0, cardScale: 1.15, visibleCount: 5 };
+    case "SPHERE":
+      return { radius: 250, cameraTiltX: 0, cardScale: 1, visibleCount: 12 };
+  }
 }
 
-function computeLayout(
+function makePose(position: Vector3, quaternion: Quaternion, visible: boolean, depth: number, cardScale: number): Pose {
+  return { position, quaternion, visible, depth: clamp(depth, 0, 1), cardScale };
+}
+
+// Base (unfitted) layout pose.
+function computeLayoutBase(
   layout: Layout,
   count: number,
   index: number,
   phase: number,
   orientation: Quaternion,
-  size: { width: number; height: number; cardWidth: number; cardHeight: number; viewportWidth: number },
+  stageW = 1200,
+  stageH = 620,
 ): Pose {
-  const { width, height, cardWidth, cardHeight, viewportWidth } = size;
+  const cfg = layoutConfig(layout);
 
   if (layout === "RING") {
-    // Flat wheel facing viewer, centered below so upper arc is visible.
-    const radius = Math.max(120, Math.min(width * 0.48, height * 1.05, 520));
-    // Place wheel center below stage center so top arc sits in view.
-    const centerY = radius * 0.55;
-    const centerZ = 0;
-    const step = clamp((cardWidth * 1.18) / radius, 0.28, 0.55);
-    const angle = index * step + phase; // 0 is top of wheel
+    // Responsive radius: about 470px on desktop, scaled down on small stages.
+    const radius = Math.max(260, Math.min(cfg.radius, stageW * 0.42, stageH * 0.82));
+    const step = (30 * Math.PI) / 180; // 30 degrees
+    const angle = index * step + phase; // 0 = top
+    // Wheel center is below stage center so top card (angle=0) sits at stage center.
+    const centerY = radius;
     const x = Math.sin(angle) * radius;
-    const y = -Math.cos(angle) * radius + centerY; // top when angle=0
-    const z = centerZ;
-    // Visible only on upper arc (front-facing portion of wheel).
+    const y = -Math.cos(angle) * radius + centerY; // top card at y=0
+    const z = 0;
     const a = wrapAngle(angle);
-    const visibleArc = (85 * Math.PI) / 180;
-    const visible = Math.abs(a) <= visibleArc;
-    const depth = visible ? 1 - Math.abs(a) / visibleArc : 0;
-    // Tilt card along arc for Ferris-wheel feel.
-    const tilt = clamp(a, -0.7, 0.7);
+    // Only 5 visible: -2,-1,0,1,2 steps
+    const visible = Math.abs(a) <= step * 2 + 0.01;
+    const depth = visible ? 1 - Math.abs(a) / (step * 2.2) : 0;
+    const tilt = a; // follow the circle
     const q = quatFacingViewer(tilt);
-    return makePose(new Vector3(x, y, z), q, visible, depth, 1);
-  }
-
-  if (layout === "HELIX") {
-    const cardsPerTurn = 12;
-    const angleStep = TAU / cardsPerTurn;
-    const turns = count / cardsPerTurn;
-    const radius = Math.max(120, Math.min(width * 0.32, 320, height * 0.55));
-    const totalHeight = Math.max(height * 0.75, turns * cardHeight * 0.9);
-    const yStart = -totalHeight / 2;
-    const yEnd = totalHeight / 2;
-    const t = count <= 1 ? 0.5 : index / (count - 1);
-    const y = yStart + t * (yEnd - yStart);
-    const angle = index * angleStep + phase;
-    const x = Math.sin(angle) * radius;
-    const z = Math.cos(angle) * radius;
-    // Face outward from helix axis.
-    const normal = new Vector3(Math.sin(angle), 0, Math.cos(angle));
-    const q = quatFacingOutward(normal);
-    // Depth from z (cos angle): 1 front, -1 back.
-    const depth = (z / radius + 1) / 2;
-    return makePose(new Vector3(x, y, z), q, true, depth, 1);
+    return makePose(new Vector3(x, y, z), q, visible, depth, cfg.cardScale);
   }
 
   if (layout === "BARREL") {
-    const rows = 3;
-    const perRow = Math.ceil(count / rows);
-    const row = index % rows;
-    const col = Math.floor(index / rows);
-    const angleStep = TAU / perRow;
-    const radius = Math.max(120, Math.min(width * 0.34, 340, height * 0.6));
-    const rowSpacing = Math.min(cardHeight * 1.25, (height * 0.72) / Math.max(1, rows - 1));
-    const y = (row - (rows - 1) / 2) * rowSpacing;
-    // Offset alternate rows.
-    const angle = col * angleStep + phase + (row % 2 === 0 ? 0 : angleStep / 2);
+    // ONE row, 30deg apart
+    const radius = Math.max(180, Math.min(cfg.radius, stageW * 0.28));
+    const step = (30 * Math.PI) / 180;
+    const angle = index * step + phase;
+    const x = Math.sin(angle) * radius;
+    const y = 0;
+    const z = Math.cos(angle) * radius;
+    // face outward
+    const normal = new Vector3(Math.sin(angle), 0, Math.cos(angle));
+    const q = quatFacingOutward(normal);
+    // apply camera tilt rotateX(-8deg) to the whole scene via pose transform (baked here for simplicity)
+    const tilt = new Quaternion().setFromAxisAngle(X_AXIS, cfg.cameraTiltX);
+    const pos = new Vector3(x, y, z).applyQuaternion(tilt);
+    // also rotate the card normal/quat by tilt
+    const qWorld = tilt.clone().multiply(q);
+    const worldNormal = normal.clone().applyQuaternion(tilt).normalize();
+    const depth = (worldNormal.z + 1) / 2;
+    return makePose(pos, qWorld, true, depth, cfg.cardScale);
+  }
+
+  if (layout === "HELIX") {
+    const radius = Math.max(170, Math.min(cfg.radius, stageW * 0.28));
+    const cardsPerTurn = 10;
+    const angleStep = TAU / cardsPerTurn;
+    const risePerCard = 28;
+    const total = count;
+    const mid = (total - 1) / 2;
+    const angle = index * angleStep + phase;
+    const y = (index - mid) * risePerCard; // centered vertically
     const x = Math.sin(angle) * radius;
     const z = Math.cos(angle) * radius;
     const normal = new Vector3(Math.sin(angle), 0, Math.cos(angle));
     const q = quatFacingOutward(normal);
     const depth = (z / radius + 1) / 2;
-    return makePose(new Vector3(x, y, z), q, true, depth, 1);
+    return makePose(new Vector3(x, y, z), q, true, depth, cfg.cardScale);
   }
 
-  // SPHERE
-  const radius = Math.max(110, Math.min(width * 0.34, height * 0.38, viewportWidth < 640 ? 170 : 260));
-  const p = fibonacciPoint(index, count);
-  // p.y is math-up; convert to CSS Y-down by negating.
+  // SPHERE: icosahedron vertices
+  const radius = Math.max(150, Math.min(cfg.radius, stageW * 0.24, stageH * 0.34));
+  // Use a stable reordered list where first is front-facing.
+  const ordered = reorderedIcosahedron();
+  const p = ordered[index % ordered.length].clone();
+  // math y-up to CSS y-down
   const local = new Vector3(p.x, -p.y, p.z);
-  // Apply orientation (drag/auto-rotate).
   local.applyQuaternion(orientation);
-  const pos = local.clone().multiplyScalar(radius);
-  // Face outward from sphere center after rotation.
+  const pos = local.multiplyScalar(radius);
   const normal = pos.clone().normalize();
   const q = quatFacingOutward(normal);
   const depth = (normal.z + 1) / 2;
-  return makePose(pos, q, true, depth, 1);
+  // card scale: reduce if needed to avoid intersection (computed later via fit, but keep 1 here)
+  return makePose(pos, q, true, depth, cfg.cardScale);
 }
+
+function reorderedIcosahedron(): Vector3[] {
+  // Put a vertex that maps to front (0,0,1) first, then spread nicely.
+  const verts = icosahedronVertices();
+  // Find vertex with max z
+  let frontIdx = 0;
+  for (let i = 1; i < verts.length; i++) if (verts[i].z > verts[frontIdx].z) frontIdx = i;
+  const ordered: Vector3[] = [];
+  const used = new Set<number>();
+  // greedy nearest-by-angle ordering for stability
+  let current = frontIdx;
+  for (let k = 0; k < verts.length; k++) {
+    ordered.push(verts[current]);
+    used.add(current);
+    // pick next closest not used (by angular distance)
+    let best = -1;
+    let bestDot = -2;
+    for (let i = 0; i < verts.length; i++) {
+      if (used.has(i)) continue;
+      const dot = verts[current].dot(verts[i]);
+      if (dot > bestDot) { bestDot = dot; best = i; }
+    }
+    if (best === -1) break;
+    current = best;
+  }
+  return ordered;
+}
+
+// Project card corners to screen space (centered at 0,0) with perspective.
+function projectCorners(
+  pose: Pose,
+  cardW: number,
+  cardH: number,
+  sceneScale: number,
+  perspective: number,
+): { x: number; y: number }[] {
+  const hw = (cardW * pose.cardScale * sceneScale) / 2;
+  const hh = (cardH * pose.cardScale * sceneScale) / 2;
+  const pos = pose.position.clone().multiplyScalar(sceneScale);
+  const corners = [
+    new Vector3(-hw, -hh, 0),
+    new Vector3(hw, -hh, 0),
+    new Vector3(hw, hh, 0),
+    new Vector3(-hw, hh, 0),
+  ];
+  return corners.map((c) => {
+    c.applyQuaternion(pose.quaternion);
+    c.add(pos);
+    const z = c.z;
+    const s = perspective / (perspective - z);
+    return { x: c.x * s, y: c.y * s };
+  });
+}
+
+function computeFitScale(
+  layout: Layout,
+  count: number,
+  stageW: number,
+  stageH: number,
+  perspective: number,
+  margin: number,
+): number {
+  if (stageW <= 0 || stageH <= 0) return 1;
+  if (layout === "RING") return 1; // RING intentionally clips bottom
+
+  const availW = Math.max(100, stageW - margin * 2);
+  const availH = Math.max(100, stageH - margin * 2);
+
+  let maxX = 0;
+  let maxY = 0;
+  const sampleAngles = 72;
+
+  for (let s = 0; s < sampleAngles; s++) {
+    const phase = (s / sampleAngles) * TAU;
+    // For sphere, also sample some orientations.
+    const orientations: Quaternion[] = [];
+    if (layout === "SPHERE") {
+      for (let t = 0; t < 12; t++) {
+        const yaw = (t / 12) * TAU;
+        const pitch = Math.sin(yaw * 2) * 0.35;
+        const q = new Quaternion().setFromAxisAngle(Y_AXIS, yaw).multiply(new Quaternion().setFromAxisAngle(X_AXIS, pitch));
+        orientations.push(q);
+      }
+    } else {
+      orientations.push(new Quaternion()); // identity
+    }
+
+    for (const orientation of orientations) {
+      for (let i = 0; i < count; i++) {
+        const pose = computeLayoutBase(layout, count, i, layout === "SPHERE" ? 0 : phase, orientation, stageW, stageH);
+        if (!pose.visible) continue;
+        const pts = projectCorners(pose, CARD_W, CARD_H, 1, perspective);
+        for (const p of pts) {
+          maxX = Math.max(maxX, Math.abs(p.x));
+          maxY = Math.max(maxY, Math.abs(p.y));
+        }
+      }
+    }
+  }
+
+  if (maxX <= 0 || maxY <= 0) return 1;
+  const scaleX = (availW / 2) / maxX;
+  const scaleY = (availH / 2) / maxY;
+  // Small safety factor for perspective growth on front cards.
+  return Math.min(1, scaleX * 0.98, scaleY * 0.98);
+}
+
+
+
 
 export default function SkillsGallery() {
   const reduce = useReducedMotion();
-  const { ref, active } = useRenderActive<HTMLDivElement>();
+  const { ref: inViewRef, active } = useRenderActive<HTMLDivElement>();
   const [webgl, setWebgl] = useState<boolean | null>(null);
   const [layout, setLayout] = useState<Layout>("RING");
-  const [fx, setFx] = useState(() =>
-    typeof window === "undefined" ? true : window.innerWidth >= 640,
-  );
+  const [fx, setFx] = useState(() => (typeof window === "undefined" ? true : window.innerWidth >= 640));
   const [selected, setSelected] = useState<number | null>(null);
   const [infoOpen, setInfoOpen] = useState(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const sceneRef = useRef<HTMLDivElement | null>(null);
-  const cardRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const cardRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const controls = useRef<Controls>({ dragging: false, lastX: 0, lastY: 0, moved: 0, velX: 0, velY: 0, touchAxis: null });
 
-  const controls = useRef<Controls>({
-    dragging: false,
-    lastX: 0,
-    lastY: 0,
-    moved: 0,
-    velX: 0,
-    velY: 0,
-    touchAxis: null,
-  });
-
-  // Motion state
-  const phaseRef = useRef(0); // for RING/HELIX/BARREL (radians)
-  const orientationRef = useRef(new Quaternion()); // for SPHERE
+  const phaseRef = useRef(0);
+  const orientationRef = useRef(new Quaternion());
   const autoTimeRef = useRef(0);
   const lastTsRef = useRef<number | null>(null);
   const rafRef = useRef(0);
 
-  // Layout transition state
-  const transitionRef = useRef<{
-    from: Layout;
-    to: Layout;
-    start: number;
-    duration: number;
-    // snapshot of poses at transition start
-    fromPos: Vector3[];
-    fromQuat: Quaternion[];
-    fromDepth: number[];
-    fromScale: number[];
-    fromVisible: boolean[];
-  } | null>(null);
-
-  // Current rendered pose cache (for smooth mid-transition retargeting)
-  const currentPos = useRef<Vector3[]>(showcaseTools.map(() => new Vector3()));
-  const currentQuat = useRef<Quaternion[]>(showcaseTools.map(() => new Quaternion()));
-  const currentDepth = useRef<number[]>(showcaseTools.map(() => 1));
-  const currentScale = useRef<number[]>(showcaseTools.map(() => 1));
-  const currentVisible = useRef<boolean[]>(showcaseTools.map(() => true));
-
-  const sizeRef = useRef({ width: 0, height: 0, cardWidth: 104, cardHeight: 138, viewportWidth: 1440 });
   const layoutRef = useRef<Layout>(layout);
   const fxRef = useRef(fx);
   const reduceRef = useRef(reduce === true);
   const selectedRef = useRef<number | null>(null);
   const activeRef = useRef(active);
 
-  const tools = showcaseTools;
+  const tools = FEATURED_TOOLS;
+  const count = tools.length;
   const selectedTool = selected !== null ? tools[selected] : null;
   const fallback = reduce === true || webgl === false;
   const loading = webgl === null;
 
-  useEffect(() => setWebgl(supportsWebGL()), []);
+  // Fit scales per layout (updated on resize)
+  const fitScalesRef = useRef<Record<Layout, number>>({ HELIX: 1, BARREL: 1, RING: 1, SPHERE: 1 });
+  const sphereCardScaleRef = useRef(1);
+  const currentFitRef = useRef(1);
+  const currentSphereCardScaleRef = useRef(1);
+
+  // Transition state
+  const transitionRef = useRef<{
+    from: Layout;
+    to: Layout;
+    start: number;
+    duration: number;
+    fromPos: Vector3[];
+    fromQuat: Quaternion[];
+    fromDepth: number[];
+    fromVisible: boolean[];
+    fromCardScale: number[];
+    fromFit: number;
+    fromSphereCardScale: number;
+  } | null>(null);
+
+  // Current rendered pose cache
+  const currentPos = useRef<Vector3[]>(tools.map(() => new Vector3()));
+  const currentQuat = useRef<Quaternion[]>(tools.map(() => new Quaternion()));
+  const currentDepth = useRef<number[]>(tools.map(() => 1));
+  const currentVisible = useRef<boolean[]>(tools.map(() => true));
+  const currentCardScale = useRef<number[]>(tools.map(() => 1));
+
+  const sizeRef = useRef({ width: 0, height: 0 });
+
+  useEffect(() => { setWebgl(supportsWebGL()); }, []);
   useEffect(() => { selectedRef.current = selected; }, [selected]);
   useEffect(() => { fxRef.current = fx; }, [fx]);
   useEffect(() => { reduceRef.current = reduce === true; }, [reduce]);
   useEffect(() => { activeRef.current = active; }, [active]);
 
-  // Merge external ref from hook with local ref.
   const setStageRefs = (node: HTMLDivElement | null) => {
     stageRef.current = node;
-    (ref as React.MutableRefObject<HTMLDivElement | null>).current = node;
+    (inViewRef as React.MutableRefObject<HTMLDivElement | null>).current = node;
   };
 
-  // Measure stage
+  const recomputeFit = () => {
+    const stage = stageRef.current;
+    const width = stage?.clientWidth ?? 0;
+    const height = stage?.clientHeight ?? 0;
+    sizeRef.current = { width, height };
+    const next: Record<Layout, number> = { HELIX: 1, BARREL: 1, RING: 1, SPHERE: 1 };
+    (LAYOUTS as readonly Layout[]).forEach((l) => {
+      next[l] = computeFitScale(l, count, width, height, PERSPECTIVE, STAGE_MARGIN);
+    });
+    fitScalesRef.current = next;
+    // sphere card scale to avoid intersection (based on fitted radius)
+    const sphereFit = next.SPHERE;
+    const baseCardScale = 1;
+    // check intersection
+    const radius = layoutConfig("SPHERE").radius * sphereFit;
+    const minAngle = 1.1071487177940904; // arccos(1/sqrt(5)) ~63.435deg
+    const chord = 2 * radius * Math.sin(minAngle / 2);
+    const maxW = CARD_W * sphereFit * baseCardScale;
+    const maxH = CARD_H * sphereFit * baseCardScale;
+    // use width/height box overlap proxy: ensure distance between centers > projected card size in local plane
+    // stricter: diagonal*0.5 < chord*0.5
+    const needed = chord * 0.92;
+    const box = Math.max(maxW, maxH);
+    sphereCardScaleRef.current = box > needed ? clamp(needed / box, 0.55, 1) : 1;
+  };
+
   useEffect(() => {
     if (fallback) return;
     const stage = stageRef.current;
     if (!stage) return;
-    const measure = () => {
-      const viewportWidth = typeof window === "undefined" ? 1440 : window.innerWidth;
-      const m = metricsFor(viewportWidth);
-      const firstCard = cardRefs.current.find(Boolean);
-      sizeRef.current = {
-        width: stage.clientWidth,
-        height: stage.clientHeight,
-        cardWidth: firstCard?.offsetWidth || m.cardWidth,
-        cardHeight: firstCard?.offsetHeight || m.cardHeight,
-        viewportWidth,
-      };
-    };
-    measure();
-    const ro = new ResizeObserver(() => measure());
+    recomputeFit();
+    const ro = new ResizeObserver(() => recomputeFit());
     ro.observe(stage);
-    window.addEventListener("resize", measure, { passive: true });
+    window.addEventListener("resize", recomputeFit, { passive: true });
     return () => {
       ro.disconnect();
-      window.removeEventListener("resize", measure);
+      window.removeEventListener("resize", recomputeFit);
     };
-  }, [fallback, ref]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fallback]);
 
-  // Layout change: start transition from current poses.
   const changeLayout = (next: Layout) => {
     if (next === layoutRef.current) return;
-    // Snapshot current poses
     const fromPos = currentPos.current.map((v) => v.clone());
     const fromQuat = currentQuat.current.map((q) => q.clone());
     const fromDepth = currentDepth.current.slice();
-    const fromScale = currentScale.current.slice();
     const fromVisible = currentVisible.current.slice();
+    const fromCardScale = currentCardScale.current.slice();
     transitionRef.current = {
       from: layoutRef.current,
       to: next,
@@ -330,14 +460,15 @@ export default function SkillsGallery() {
       fromPos,
       fromQuat,
       fromDepth,
-      fromScale,
       fromVisible,
+      fromCardScale,
+      fromFit: currentFitRef.current,
+      fromSphereCardScale: currentSphereCardScaleRef.current,
     };
     layoutRef.current = next;
     setLayout(next);
     setSelected(null);
     selectedRef.current = null;
-    // Reset velocities for a clean feel on layout switch
     controls.current.velX = 0;
     controls.current.velY = 0;
   };
@@ -345,17 +476,12 @@ export default function SkillsGallery() {
   // Main animation loop
   useEffect(() => {
     if (fallback) return;
-
     const tick = (ts: number) => {
       rafRef.current = requestAnimationFrame(tick);
-      if (!activeRef.current) {
-        lastTsRef.current = ts;
-        return;
-      }
+      if (!activeRef.current) { lastTsRef.current = ts; return; }
       const last = lastTsRef.current ?? ts;
-      const dt = Math.min((ts - last) / 1000, 0.05); // seconds, clamped
+      const dt = Math.min((ts - last) / 1000, 0.05);
       lastTsRef.current = ts;
-
       const size = sizeRef.current;
       if (!size.width || !size.height) return;
 
@@ -363,10 +489,9 @@ export default function SkillsGallery() {
       const currentLayout = layoutRef.current;
       const reduceMotion = reduceRef.current;
 
-      // Apply inertia / auto-rotation
+      // Inertia / auto-rotation
       if (!control.dragging) {
         if (currentLayout === "SPHERE") {
-          // Apply velocity to orientation (inertia)
           if (Math.abs(control.velX) > 0.0001 || Math.abs(control.velY) > 0.0001) {
             const qYaw = new Quaternion().setFromAxisAngle(Y_AXIS, control.velX);
             const qPitch = new Quaternion().setFromAxisAngle(X_AXIS, control.velY);
@@ -376,26 +501,22 @@ export default function SkillsGallery() {
             control.velY *= decay;
           } else if (!reduceMotion) {
             autoTimeRef.current += dt;
-            const yaw = dt * 0.18;
-            const pitch = Math.sin(autoTimeRef.current * 0.25) * 0.002;
-            const qYaw = new Quaternion().setFromAxisAngle(Y_AXIS, yaw);
-            const qPitch = new Quaternion().setFromAxisAngle(X_AXIS, pitch);
+            const qYaw = new Quaternion().setFromAxisAngle(Y_AXIS, dt * 0.18);
+            const qPitch = new Quaternion().setFromAxisAngle(X_AXIS, Math.sin(autoTimeRef.current * 0.25) * 0.002);
             orientationRef.current.premultiply(qYaw).premultiply(qPitch).normalize();
           }
         } else {
-          // RING/HELIX/BARREL: phase rotation inertia
           if (Math.abs(control.velX) > 0.0001) {
             phaseRef.current += control.velX;
-            const decay = Math.pow(FRICTION, dt * 60);
-            control.velX *= decay;
+            control.velX *= Math.pow(FRICTION, dt * 60);
           } else if (!reduceMotion) {
-            const speed = currentLayout === "RING" ? 0.25 : 0.18;
+            const speed = currentLayout === "RING" ? 0.22 : 0.16;
             phaseRef.current += speed * dt;
           }
           control.velY *= Math.pow(FRICTION, dt * 60);
         }
       }
-      // While dragging, pointer move applies deltas directly and stores velX/velY for inertia.
+      // while dragging, pointer move applies directly and stores vel for inertia
 
       const transition = transitionRef.current;
       let tBlend = 1;
@@ -405,88 +526,92 @@ export default function SkillsGallery() {
         if (tBlend >= 1) transitionRef.current = null;
       }
 
-      const n = tools.length;
-      for (let i = 0; i < n; i++) {
-        const target = computeLayout(currentLayout, n, i, phaseRef.current, orientationRef.current, size);
-        let px: number, py: number, pz: number;
-        let qw: number, qx: number, qy: number, qz: number;
-        let depth: number;
-        let scale: number;
-        let visible: boolean;
+      const targetFit = fitScalesRef.current[currentLayout] ?? 1;
+      const targetSphereCardScale = sphereCardScaleRef.current;
+      const fit = transition && tBlend < 1 ? lerp(transition.fromFit, targetFit, tBlend) : targetFit;
+      const sphereCardScale = transition && tBlend < 1 ? lerp(transition.fromSphereCardScale, targetSphereCardScale, tBlend) : targetSphereCardScale;
+      currentFitRef.current = fit;
+      currentSphereCardScaleRef.current = sphereCardScale;
 
+      // Scale stage to fit: apply to positions and card size via matrix scale
+      for (let i = 0; i < count; i++) {
+        const base = computeLayoutBase(currentLayout, count, i, phaseRef.current, orientationRef.current, size.width, size.height);
+        // Apply fit + sphere intersection scale
+        const extraCardScale = currentLayout === "SPHERE" ? sphereCardScale : 1;
+        const targetPos = base.position.clone().multiplyScalar(fit);
+        const targetQuat = base.quaternion.clone();
+        const targetDepth = base.depth;
+        const targetVisible = base.visible;
+        const targetCardScale = base.cardScale * fit * extraCardScale;
+
+        let px: number, py: number, pz: number, qw: number, qx: number, qy: number, qz: number, depth: number, cardScale: number, visible: boolean;
         if (transition && tBlend < 1) {
           const fp = transition.fromPos[i];
           const fq = transition.fromQuat[i];
-          // Lerp position
-          px = fp.x + (target.position.x - fp.x) * tBlend;
-          py = fp.y + (target.position.y - fp.y) * tBlend;
-          pz = fp.z + (target.position.z - fp.z) * tBlend;
-          // Slerp rotation
-          TMP_QUAT.copy(fq).slerp(target.quaternion, tBlend);
+          px = lerp(fp.x, targetPos.x, tBlend);
+          py = lerp(fp.y, targetPos.y, tBlend);
+          pz = lerp(fp.z, targetPos.z, tBlend);
+          TMP_QUAT.copy(fq).slerp(targetQuat, tBlend);
           qw = TMP_QUAT.w; qx = TMP_QUAT.x; qy = TMP_QUAT.y; qz = TMP_QUAT.z;
-          depth = transition.fromDepth[i] + (target.depth - transition.fromDepth[i]) * tBlend;
-          scale = transition.fromScale[i] + (target.scale - transition.fromScale[i]) * tBlend;
-          // During transition show cards unless both hidden
-          visible = target.visible || transition.fromVisible[i] || tBlend < 0.5;
-          // fade visibility at edges
-          if (!target.visible && tBlend > 0.6) visible = false;
-          if (!transition.fromVisible[i] && tBlend < 0.4) visible = target.visible && tBlend > 0.2;
+          depth = lerp(transition.fromDepth[i], targetDepth, tBlend);
+          cardScale = lerp(transition.fromCardScale[i], targetCardScale, tBlend);
+          // visibility: prefer showing during transition except ring edges
+          if (currentLayout === "RING" || transition.from === "RING") {
+            visible = targetVisible || (transition.fromVisible[i] && tBlend < 0.35);
+            if (currentLayout === "RING" && !targetVisible && tBlend > 0.5) visible = false;
+          } else {
+            visible = true;
+          }
         } else {
-          px = target.position.x; py = target.position.y; pz = target.position.z;
-          qw = target.quaternion.w; qx = target.quaternion.x; qy = target.quaternion.y; qz = target.quaternion.z;
-          depth = target.depth; scale = target.scale; visible = target.visible;
+          px = targetPos.x; py = targetPos.y; pz = targetPos.z;
+          qw = targetQuat.w; qx = targetQuat.x; qy = targetQuat.y; qz = targetQuat.z;
+          depth = targetDepth; cardScale = targetCardScale; visible = targetVisible;
         }
 
-        // Store current
         currentPos.current[i].set(px, py, pz);
         currentQuat.current[i].set(qx, qy, qz, qw);
         currentDepth.current[i] = depth;
-        currentScale.current[i] = scale;
         currentVisible.current[i] = visible;
+        currentCardScale.current[i] = cardScale;
 
         const el = cardRefs.current[i];
         if (!el) continue;
 
-        // Build matrix: translate * rotate * scale
-        // Center card on (px,py,pz): card element is cardW x cardH anchored at (0,0) in scene.
-        TMP_POS.set(px - size.cardWidth / 2, py - size.cardHeight / 2, pz);
-        TMP_SCALE.setScalar(scale);
+        // Compose matrix: translate to center of card position, rotate, scale.
+        // Card element is CARD_W x CARD_H with top-left at origin of local space; center it.
+        TMP_POS.set(px - (CARD_W * cardScale) / 2, py - (CARD_H * cardScale) / 2, pz);
+        TMP_SCALE.set(cardScale, cardScale, cardScale);
         TMP_QUAT.set(qx, qy, qz, qw);
         TMP_MAT.compose(TMP_POS, TMP_QUAT, TMP_SCALE);
         const m = TMP_MAT.elements;
-        // matrix3d expects column-major, which is what three.js provides.
         const matrixStr = `matrix3d(${m[0].toFixed(6)},${m[1].toFixed(6)},${m[2].toFixed(6)},${m[3].toFixed(6)},${m[4].toFixed(6)},${m[5].toFixed(6)},${m[6].toFixed(6)},${m[7].toFixed(6)},${m[8].toFixed(6)},${m[9].toFixed(6)},${m[10].toFixed(6)},${m[11].toFixed(6)},${m[12].toFixed(2)},${m[13].toFixed(2)},${m[14].toFixed(2)},${m[15].toFixed(6)})`;
 
-        // Depth-based styling
-        const isRing = currentLayout === "RING";
+        // Depth opacity: front 1 -> back 0.3
         let opacity: number;
-        if (isRing) {
-          opacity = visible ? 0.25 + 0.75 * depth : 0;
+        if (currentLayout === "RING") {
+          opacity = visible ? (0.3 + 0.7 * clamp(depth, 0, 1)) : 0;
         } else {
-          // Dim back-facing cards by depth.
-          const d = clamp(depth, 0, 1);
-          opacity = 0.18 + 0.82 * Math.pow(d, 1.2);
-          if (d < 0.08) opacity = Math.min(opacity, 0.18);
+          opacity = 0.3 + 0.7 * clamp(depth, 0, 1);
         }
+        if (!visible) opacity = 0;
 
-        // fx: subtle brightness by depth
-        const brightness = fxRef.current ? 0.72 + 0.28 * clamp(depth, 0, 1) : 1;
+        const brightness = fxRef.current ? 0.78 + 0.22 * clamp(depth, 0, 1) : 1;
         const filter = fxRef.current && brightness < 0.995 ? `brightness(${brightness.toFixed(3)})` : "none";
 
         el.style.transform = matrixStr;
         el.style.opacity = opacity.toFixed(3);
         el.style.filter = filter;
         el.style.visibility = opacity > 0.01 ? "visible" : "hidden";
-        el.style.pointerEvents = opacity > 0.25 && visible ? "auto" : "none";
-        // No manual zIndex: real 3D handles occlusion.
+        el.style.pointerEvents = opacity > 0.35 && visible ? "auto" : "none";
+        el.style.zIndex = String(Math.round(depth * 1000));
       }
     };
-
     rafRef.current = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafRef.current);
-  }, [fallback, tools.length]);
+  }, [fallback, count]);
 
-  // Pointer / drag handling
+
+  // Pointer / drag
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     const control = controls.current;
     control.dragging = true;
@@ -496,7 +621,6 @@ export default function SkillsGallery() {
     control.velX = 0;
     control.velY = 0;
     control.touchAxis = null;
-    // capture only for mouse/pen immediately; touch decides after axis lock
     if (event.pointerType !== "touch") {
       event.currentTarget.setPointerCapture?.(event.pointerId);
     }
@@ -507,20 +631,17 @@ export default function SkillsGallery() {
     if (!control.dragging) return;
     const dx = event.clientX - control.lastX;
     const dy = event.clientY - control.lastY;
-    const move = Math.hypot(dx, dy);
-    control.moved += move;
-    if (move > 2 && selectedRef.current !== null) {
+    control.moved += Math.hypot(dx, dy);
+    if (Math.hypot(dx, dy) > 2 && selectedRef.current !== null) {
       setSelected(null);
       selectedRef.current = null;
     }
-
     const isTouch = event.pointerType === "touch";
     if (isTouch) {
       if (control.touchAxis === null) {
         if (Math.abs(dx) + Math.abs(dy) < 4) return;
         control.touchAxis = Math.abs(dx) > Math.abs(dy) ? "horizontal" : "vertical";
       }
-      // For non-sphere layouts, vertical touch scrolls the page.
       if (layoutRef.current !== "SPHERE" && control.touchAxis === "vertical") {
         control.dragging = false;
         return;
@@ -528,22 +649,18 @@ export default function SkillsGallery() {
       event.currentTarget.setPointerCapture?.(event.pointerId);
     }
 
-    const currentLayout = layoutRef.current;
     const sensitivity = 0.005;
-    if (currentLayout === "SPHERE") {
-      // Apply immediately for responsive drag; keep vel for inertia on release.
+    if (layoutRef.current === "SPHERE") {
       const qYaw = new Quaternion().setFromAxisAngle(Y_AXIS, dx * sensitivity);
       const qPitch = new Quaternion().setFromAxisAngle(X_AXIS, dy * sensitivity);
       orientationRef.current.premultiply(qYaw).premultiply(qPitch).normalize();
       control.velX = dx * sensitivity;
       control.velY = dy * sensitivity;
     } else {
-      // Horizontal drag rotates phase.
       phaseRef.current += dx * sensitivity;
       control.velX = dx * sensitivity;
       control.velY = 0;
     }
-
     control.lastX = event.clientX;
     control.lastY = event.clientY;
   };
@@ -556,20 +673,17 @@ export default function SkillsGallery() {
     }
   };
 
-  // Wheel for RING (and also nice for others): rotate phase.
+  // Wheel for non-sphere layouts
   useEffect(() => {
     const stage = stageRef.current;
     if (!stage || fallback) return;
     const onWheel = (event: WheelEvent) => {
-      if (layoutRef.current === "SPHERE") {
-        // let page scroll; sphere is drag-oriented
-        return;
-      }
+      if (layoutRef.current === "SPHERE") return;
       const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
       if (!delta) return;
       event.preventDefault();
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? stage.clientWidth : 1;
-      phaseRef.current += (delta * unit) * 0.002;
+      phaseRef.current += delta * unit * 0.002;
       controls.current.velX = 0;
     };
     stage.addEventListener("wheel", onWheel, { passive: false });
@@ -577,25 +691,20 @@ export default function SkillsGallery() {
   }, [fallback]);
 
   const rotateOneStep = (direction: 1 | -1) => {
-    const currentLayout = layoutRef.current;
-    if (currentLayout === "SPHERE") {
-      const step = (Math.PI / 8) * direction;
-      const q = new Quaternion().setFromAxisAngle(Y_AXIS, step);
+    const l = layoutRef.current;
+    if (l === "SPHERE") {
+      const q = new Quaternion().setFromAxisAngle(Y_AXIS, (Math.PI / 6) * direction);
       orientationRef.current.premultiply(q).normalize();
-    } else if (currentLayout === "RING") {
-      const { cardWidth, width, height } = sizeRef.current;
-      const radius = Math.max(120, Math.min(width * 0.48, height * 1.05, 520));
-      const step = clamp((cardWidth * 1.18) / radius, 0.28, 0.55);
-      phaseRef.current += direction * step;
-    } else if (currentLayout === "HELIX") {
-      const step = (TAU / 12) * 0.5;
-      phaseRef.current += direction * step;
+    } else if (l === "RING") {
+      phaseRef.current += (Math.PI / 6) * direction;
+    } else if (l === "BARREL") {
+      phaseRef.current += (Math.PI / 6) * direction; // 30deg
     } else {
-      // BARREL
-      const perRow = Math.ceil(tools.length / 3);
-      const step = (TAU / perRow) * 0.5;
-      phaseRef.current += direction * step;
+      // helix: 1 card step
+      phaseRef.current += (TAU / 10) * direction;
     }
+    controls.current.velX = 0;
+    controls.current.velY = 0;
   };
 
   const handleCardClick = (index: number) => {
@@ -603,18 +712,11 @@ export default function SkillsGallery() {
     const next = selectedRef.current === index ? null : index;
     setSelected(next);
     selectedRef.current = next;
-    // For RING, also rotate selected card toward top.
     if (next !== null && layoutRef.current === "RING") {
-      const { cardWidth, width, height } = sizeRef.current;
-      const radius = Math.max(120, Math.min(width * 0.48, height * 1.05, 520));
-      const step = clamp((cardWidth * 1.18) / radius, 0.28, 0.55);
-      // target phase so that index*step + phase == 0 (mod TAU) => phase = -index*step
+      const step = (30 * Math.PI) / 180;
       const target = -next * step;
-      // shortest path from current phase
       const current = phaseRef.current;
       const delta = wrapAngle(target - current);
-      // animate via velocity-like nudge by setting a transition of phase using a tween
-      // simple: ease by setting phase directly over time using a small manual tween
       const start = current;
       const end = current + delta;
       const startTs = performance.now();
@@ -628,14 +730,10 @@ export default function SkillsGallery() {
     }
   };
 
-  const onKeyDownCard = (event: React.KeyboardEvent, index: number) => {
-    if (event.key === "ArrowLeft") {
-      event.preventDefault();
-      rotateOneStep(-1);
-    } else if (event.key === "ArrowRight") {
-      event.preventDefault();
-      rotateOneStep(1);
-    } else if (event.key === "Enter" || event.key === " ") {
+  const onKeyDownCard = (event: ReactKeyboardEvent<HTMLDivElement>, index: number) => {
+    if (event.key === "ArrowLeft") { event.preventDefault(); rotateOneStep(-1); }
+    else if (event.key === "ArrowRight") { event.preventDefault(); rotateOneStep(1); }
+    else if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       controls.current.moved = 0;
       handleCardClick(index);
@@ -644,13 +742,13 @@ export default function SkillsGallery() {
 
   return (
     <div className="w-full">
-      <p className="mono-label mb-3 text-[9px] text-muted/70">FIG. 02 — {tools.length} TOOLS</p>
+      <p className="mono-label mb-3 text-[9px] text-muted/70">FIG. 02 — {count} FEATURED TOOLS</p>
 
       <div
         ref={setStageRefs}
         id="skills-stage"
-        className="relative h-[420px] w-full cursor-grab select-none overflow-hidden p-4 active:cursor-grabbing sm:h-[460px] lg:h-[520px]"
-        style={{ touchAction: "pan-y", perspective: "1200px", perspectiveOrigin: "50% 50%", isolation: "isolate" }}
+        className="relative h-[460px] w-full cursor-grab select-none overflow-hidden active:cursor-grabbing sm:h-[560px] lg:h-[620px]"
+        style={{ touchAction: "pan-y", perspective: `${PERSPECTIVE}px`, perspectiveOrigin: "50% 50%", isolation: "isolate" }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={endDrag}
@@ -658,7 +756,7 @@ export default function SkillsGallery() {
       >
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_50%,rgba(114,47,55,0.2),transparent_60%)]"
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_45%,rgba(114,47,55,0.2),transparent_62%)]"
         />
 
         {loading ? (
@@ -671,23 +769,25 @@ export default function SkillsGallery() {
           </div>
         ) : (
           <div
-            ref={sceneRef}
             className="absolute left-1/2 top-1/2 h-0 w-0"
             style={{ transformStyle: "preserve-3d" }}
           >
             {tools.map((tool, index) => (
-              <button
+              <div
                 key={tool.name}
                 ref={(el) => { cardRefs.current[index] = el; }}
-                type="button"
+                role="button"
+                tabIndex={0}
                 data-active={selected === index}
-                className="skill-card absolute flex h-[104px] w-[78px] flex-col items-center justify-center gap-2 border border-line p-2 sm:h-[122px] sm:w-[92px] sm:gap-2.5 sm:p-3 lg:h-[138px] lg:w-[104px] lg:gap-3 lg:p-3.5"
+                className="skill-card absolute flex items-center justify-center border border-line"
                 style={{
+                  width: CARD_W,
+                  height: CARD_H,
                   left: 0,
                   top: 0,
                   transformOrigin: "center center",
                   transformStyle: "preserve-3d",
-                  background: RING_PALETTE[index % RING_PALETTE.length],
+                  background: WINE_SHADES[index % WINE_SHADES.length],
                   ["--logo-accent" as string]: index % 2 === 0 ? "#e8a3ad" : "#f3edee",
                   willChange: "transform, opacity",
                   visibility: "hidden",
@@ -699,11 +799,28 @@ export default function SkillsGallery() {
                 onClick={(e) => { e.stopPropagation(); handleCardClick(index); }}
                 onKeyDown={(e) => onKeyDownCard(e, index)}
               >
-                <Logo name={tool.logo} className="h-7 w-7 shrink-0 sm:h-8 sm:w-8 lg:h-9 lg:w-9" />
-                <span className="line-clamp-2 max-w-full break-words px-0.5 text-center font-mono text-[10px] uppercase leading-[1.4] tracking-[0.07em] text-paper lg:text-[11px]">
-                  {tool.name}
-                </span>
-              </button>
+                {/* Front face */}
+                <div
+                  className="absolute inset-0 flex flex-col items-center justify-center gap-4 p-4"
+                  style={{ backfaceVisibility: "hidden", WebkitBackfaceVisibility: "hidden" }}
+                >
+                  <Logo name={tool.logo} className="h-[56px] w-[56px] shrink-0" />
+                  <span className="max-w-full break-words px-1 text-center font-mono text-[13px] uppercase leading-[1.35] tracking-[0.08em] text-paper">
+                    {tool.name}
+                  </span>
+                </div>
+                {/* Back face - plain, never mirrored text */}
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-0 border border-line/60"
+                  style={{
+                    backfaceVisibility: "hidden",
+                    WebkitBackfaceVisibility: "hidden",
+                    transform: "rotateY(180deg)",
+                    background: WINE_SHADES[(index + 1) % WINE_SHADES.length],
+                  }}
+                />
+              </div>
             ))}
           </div>
         )}
