@@ -350,6 +350,14 @@ export default function SkillsGallery() {
   const autoTimeRef = useRef(0);
   const lastTsRef = useRef<number | null>(null);
   const rafRef = useRef(0);
+  const ringSnapRafRef = useRef(0);
+
+  const cancelRingSnap = () => {
+    if (ringSnapRafRef.current) {
+      cancelAnimationFrame(ringSnapRafRef.current);
+      ringSnapRafRef.current = 0;
+    }
+  };
 
   const layoutRef = useRef<Layout>(layout);
   const fxRef = useRef(fx);
@@ -447,6 +455,7 @@ export default function SkillsGallery() {
 
   const changeLayout = (next: Layout) => {
     if (next === layoutRef.current) return;
+    cancelRingSnap();
     const fromPos = currentPos.current.map((v) => v.clone());
     const fromQuat = currentQuat.current.map((q) => q.clone());
     const fromDepth = currentDepth.current.slice();
@@ -607,13 +616,17 @@ export default function SkillsGallery() {
       }
     };
     rafRef.current = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafRef.current);
+    return () => {
+      cancelAnimationFrame(rafRef.current);
+      if (ringSnapRafRef.current) cancelAnimationFrame(ringSnapRafRef.current);
+    };
   }, [fallback, count]);
 
 
   // Pointer / drag
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     const control = controls.current;
+    cancelRingSnap();
     control.dragging = true;
     control.moved = 0;
     control.lastX = event.clientX;
@@ -673,15 +686,19 @@ export default function SkillsGallery() {
     }
   };
 
-  // Wheel for non-sphere layouts
+  // Wheel for non-sphere layouts: only rotate on horizontal wheel or Shift+wheel.
+  // Vertical wheel is left to the browser for normal page scrolling.
   useEffect(() => {
     const stage = stageRef.current;
     if (!stage || fallback) return;
     const onWheel = (event: WheelEvent) => {
       if (layoutRef.current === "SPHERE") return;
+      const horizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY) || event.shiftKey;
+      if (!horizontal) return;
       const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
       if (!delta) return;
       event.preventDefault();
+      cancelRingSnap();
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? stage.clientWidth : 1;
       phaseRef.current += delta * unit * 0.002;
       controls.current.velX = 0;
@@ -713,6 +730,7 @@ export default function SkillsGallery() {
     setSelected(next);
     selectedRef.current = next;
     if (next !== null && layoutRef.current === "RING") {
+      cancelRingSnap();
       const step = (30 * Math.PI) / 180;
       const target = -next * step;
       const current = phaseRef.current;
@@ -724,9 +742,13 @@ export default function SkillsGallery() {
       const animateTo = (ts: number) => {
         const t = dur <= 0 ? 1 : clamp((ts - startTs) / dur, 0, 1);
         phaseRef.current = start + (end - start) * easeOutCubic(t);
-        if (t < 1) requestAnimationFrame(animateTo);
+        if (t < 1) {
+          ringSnapRafRef.current = requestAnimationFrame(animateTo);
+        } else {
+          ringSnapRafRef.current = 0;
+        }
       };
-      requestAnimationFrame(animateTo);
+      ringSnapRafRef.current = requestAnimationFrame(animateTo);
     }
   };
 

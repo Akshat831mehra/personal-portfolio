@@ -785,81 +785,131 @@ export default function HeroSphere() {
 
       <div
         aria-live="polite"
-        className="node-card mt-3 min-h-[112px] p-4 sm:p-5"
+        className="node-card mt-3 p-4 sm:p-5"
       >
-        <AnimatePresence mode="wait" initial={false}>
-          {selected ? (
-            <motion.div
-              key={`stage-${activeIndex}`}
-              className="flex flex-col gap-3"
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={
-                reduce
-                  ? { duration: 0 }
-                  : {
-                      duration: 0.28,
-                      ease: [0.22, 1, 0.36, 1],
-                    }
-              }
+        <div className="grid">
+          <div className="col-start-1 row-start-1">
+            <AnimatePresence mode="wait" initial={false}>
+              {selected ? (
+                <motion.div
+                  key={`stage-${activeIndex}`}
+                  className="flex flex-col gap-3"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={
+                    reduce
+                      ? { duration: 0 }
+                      : {
+                          duration: 0.28,
+                          ease: [0.22, 1, 0.36, 1],
+                        }
+                  }
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="mono-label text-[9px] text-rose">
+                        {String(activeIndex! + 1).padStart(2, "0")} /{" "}
+                        {selected.center ? "SHIFT-LEFT" : "STAGE"}
+                      </p>
+                      <h3 className="mt-1.5 font-mono text-sm uppercase tracking-[0.14em] text-paper">
+                        {selected.label}
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={clear}
+                      aria-label="Clear selected stage"
+                      className="flex h-7 w-7 shrink-0 items-center justify-center border border-line text-muted transition-colors hover:border-wine-bright hover:text-paper"
+                    >
+                      <CloseIcon className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <p className="text-xs leading-relaxed text-muted">
+                    {selected.description}
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {selected.tools.map((tool) => (
+                      <span key={tool} className="tag">
+                        {tool}
+                      </span>
+                    ))}
+                  </div>
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="idle"
+                  className="flex flex-col justify-center gap-2"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={
+                    reduce
+                      ? { duration: 0 }
+                      : {
+                          duration: 0.28,
+                          ease: [0.22, 1, 0.36, 1],
+                        }
+                  }
+                >
+                  <p className="mono-label text-[9px] text-rose">
+                    09 STAGES — ONE CONTINUOUS LOOP
+                  </p>
+                  <p className="text-xs leading-relaxed text-muted">
+                    Hover, tap or select a stage to see the tools I use. SECURE sits
+                    in the middle of the loop because it belongs in every stage.
+                  </p>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+
+          {/* Invisible sizers: keep box height stable across idle + all stages. */}
+          <div
+            className="invisible pointer-events-none col-start-1 row-start-1 flex flex-col justify-center gap-2"
+            aria-hidden="true"
+            inert
+          >
+            <p className="mono-label text-[9px] text-rose">
+              09 STAGES — ONE CONTINUOUS LOOP
+            </p>
+            <p className="text-xs leading-relaxed text-muted">
+              Hover, tap or select a stage to see the tools I use. SECURE sits
+              in the middle of the loop because it belongs in every stage.
+            </p>
+          </div>
+          {lifecycleNodes.map((node, index) => (
+            <div
+              key={`sizer-${node.label}`}
+              className="invisible pointer-events-none col-start-1 row-start-1 flex flex-col gap-3"
+              aria-hidden="true"
+              inert
             >
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <p className="mono-label text-[9px] text-rose">
-                    {String(activeIndex! + 1).padStart(2, "0")} /{" "}
-                    {selected.center ? "SHIFT-LEFT" : "STAGE"}
+                    {String(index + 1).padStart(2, "0")} /{" "}
+                    {node.center ? "SHIFT-LEFT" : "STAGE"}
                   </p>
                   <h3 className="mt-1.5 font-mono text-sm uppercase tracking-[0.14em] text-paper">
-                    {selected.label}
+                    {node.label}
                   </h3>
                 </div>
-                <button
-                  type="button"
-                  onClick={clear}
-                  aria-label="Clear selected stage"
-                  className="flex h-7 w-7 shrink-0 items-center justify-center border border-line text-muted transition-colors hover:border-wine-bright hover:text-paper"
-                >
+                <div className="flex h-7 w-7 shrink-0 items-center justify-center border border-line">
                   <CloseIcon className="h-3.5 w-3.5" />
-                </button>
+                </div>
               </div>
-              <p className="text-xs leading-relaxed text-muted">
-                {selected.description}
-              </p>
+              <p className="text-xs leading-relaxed text-muted">{node.description}</p>
               <div className="flex flex-wrap gap-1.5">
-                {selected.tools.map((tool) => (
+                {node.tools.map((tool) => (
                   <span key={tool} className="tag">
                     {tool}
                   </span>
                 ))}
               </div>
-            </motion.div>
-          ) : (
-            <motion.div
-              key="idle"
-              className="flex h-full flex-col justify-center gap-2"
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={
-                reduce
-                  ? { duration: 0 }
-                  : {
-                      duration: 0.28,
-                      ease: [0.22, 1, 0.36, 1],
-                    }
-              }
-            >
-              <p className="mono-label text-[9px] text-rose">
-                09 STAGES — ONE CONTINUOUS LOOP
-              </p>
-              <p className="text-xs leading-relaxed text-muted">
-                Hover, tap or select a stage to see the tools I use. SECURE sits
-                in the middle of the loop because it belongs in every stage.
-              </p>
-            </motion.div>
-          )}
-        </AnimatePresence>
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   );

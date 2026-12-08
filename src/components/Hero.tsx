@@ -1,6 +1,6 @@
 import { motion } from "motion/react";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { content } from "../data/content";
+import { content, lifecycleNodes } from "../data/content";
 import { ArrowRight, CheckIcon, CopyIcon, DownloadIcon } from "./ui/Icons";
 import { Magnetic } from "./ui/Magnetic";
 import { EASE, Stagger, StaggerItem } from "./ui/Reveal";
@@ -17,10 +17,48 @@ function HeroSkeleton() {
         <div className="sphere-skeleton absolute inset-[10%] rounded-full" />
       </div>
       <div className="mt-1 h-9 animate-pulse border-y border-line bg-white/[0.015]" />
-      <div className="node-card mt-3 flex min-h-[112px] items-center justify-center p-4">
-        <span className="mono-label animate-pulse text-[9px] text-muted/60">
-          {content.hero.loadingLabel}
-        </span>
+      <div className="node-card mt-3 p-4 sm:p-5">
+        <div className="grid">
+          <div className="invisible pointer-events-none col-start-1 row-start-1 flex flex-col justify-center gap-2" aria-hidden="true">
+            <p className="mono-label text-[9px] text-rose">
+              09 STAGES — ONE CONTINUOUS LOOP
+            </p>
+            <p className="text-xs leading-relaxed text-muted">
+              Hover, tap or select a stage to see the tools I use. SECURE sits
+              in the middle of the loop because it belongs in every stage.
+            </p>
+          </div>
+          {lifecycleNodes.map((node, index) => (
+            <div
+              key={`sizer-${node.label}`}
+              className="invisible pointer-events-none col-start-1 row-start-1 flex flex-col gap-3"
+              aria-hidden="true"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="mono-label text-[9px] text-rose">
+                    {String(index + 1).padStart(2, "0")} / {node.center ? "SHIFT-LEFT" : "STAGE"}
+                  </p>
+                  <h3 className="mt-1.5 font-mono text-sm uppercase tracking-[0.14em] text-paper">
+                    {node.label}
+                  </h3>
+                </div>
+                <div className="flex h-7 w-7 shrink-0 items-center justify-center border border-line" />
+              </div>
+              <p className="text-xs leading-relaxed text-muted">{node.description}</p>
+              <div className="flex flex-wrap gap-1.5">
+                {node.tools.map((tool) => (
+                  <span key={tool} className="tag">{tool}</span>
+                ))}
+              </div>
+            </div>
+          ))}
+          <div className="col-start-1 row-start-1 flex items-center justify-center">
+            <span className="mono-label animate-pulse text-[9px] text-muted/60">
+              {content.hero.loadingLabel}
+            </span>
+          </div>
+        </div>
       </div>
     </div>
   );
