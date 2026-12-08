@@ -4,12 +4,6 @@ import { ArrowRight } from "./ui/Icons";
 
 type Status = "idle" | "sending" | "sent" | "error";
 
-type FormSubmitResult = {
-  success?: boolean | string;
-  message?: string;
-  error?: string;
-};
-
 function field(data: FormData, name: string) {
   return String(data.get(name) ?? "").trim();
 }
@@ -45,7 +39,7 @@ export function ContactForm() {
     const data = new FormData(form);
 
     // Hidden honeypot field — bots fill it, people never see it.
-    if (field(data, "_honey").length > 0) return;
+    if (field(data, "bot-field").length > 0) return;
 
     setStatus("sending");
     setError("");
@@ -53,36 +47,19 @@ export function ContactForm() {
     try {
       const response = await fetch(copy.endpoint, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify({
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          "form-name": copy.formName,
           name: field(data, "name"),
           email: field(data, "email"),
           message: field(data, "message"),
-          _subject: copy.subject,
-          _replyto: field(data, "email"),
-          _template: "table",
-          _captcha: "false",
-        }),
+          subject: copy.subject,
+          "bot-field": "",
+        }).toString(),
       });
 
-      let result: FormSubmitResult | null = null;
-      try {
-        result = (await response.json()) as FormSubmitResult;
-      } catch {
-        // Some endpoints return an empty success body.
-      }
-
-      const failedFlag =
-        result?.success === false || result?.success === "false";
-      if (!response.ok || failedFlag) {
-        throw new Error(
-          result?.message ??
-            result?.error ??
-            `Request failed with status ${response.status}`,
-        );
+      if (!response.ok) {
+        throw new Error(`Request failed with status ${response.status}`);
       }
 
       setStatus("sent");
@@ -102,9 +79,12 @@ export function ContactForm() {
     <form
       onSubmit={handleSubmit}
       className="relative border border-line bg-surface/30 p-5 sm:p-7"
-      action={`https://formsubmit.co/${content.email}`}
+      name={copy.formName}
       method="POST"
+      data-netlify="true"
+      netlify-honeypot="bot-field"
     >
+      <input type="hidden" name="form-name" value={copy.formName} />
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
         <p className="mono-label text-[10px] text-rose">{copy.title}</p>
         <span className="mono-label text-[9px] text-muted/60">
@@ -153,14 +133,13 @@ export function ContactForm() {
 
       <input
         type="text"
-        name="_honey"
+        name="bot-field"
         tabIndex={-1}
         autoComplete="off"
         aria-hidden="true"
         className="hidden"
       />
-      <input type="hidden" name="_subject" value={copy.subject} readOnly />
-      <input type="hidden" name="_captcha" value="false" readOnly />
+      <input type="hidden" name="subject" value={copy.subject} readOnly />
 
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
         <p className="max-w-[34ch] text-[11px] leading-relaxed text-muted/70">

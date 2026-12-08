@@ -228,9 +228,10 @@ export const content = {
     },
   },
   contactForm: {
-    // FormSubmit forwards the message to this inbox with no backend or API key.
-    // The first submission triggers a one-time activation email — click it once.
-    endpoint: "/.netlify/functions/contact",
+    // Submissions are handled by Netlify Forms. The hidden skeleton in
+    // public/__forms.html registers the form at deploy time.
+    formName: "contact",
+    endpoint: "/__forms.html",
     subject: "New portfolio enquiry",
     title: "Get in touch",
     kicker: "Straight to my inbox",
