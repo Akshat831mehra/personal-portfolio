@@ -1,5 +1,6 @@
 import { useReducedMotion } from "motion/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { Matrix4, Quaternion, Vector3 } from "three";
 import { showcaseTools } from "../data/content";
 import { useRenderActive } from "../hooks/useRenderActive";
 import { supportsWebGL } from "../lib/webgl";
@@ -9,1088 +10,675 @@ import { CloseIcon } from "./ui/Icons";
 const LAYOUTS = ["HELIX", "BARREL", "RING", "SPHERE"] as const;
 type Layout = (typeof LAYOUTS)[number];
 
-const CLICK_DISTANCE = 6;
-const FRICTION = 0.94;
-const SMOOTHING_MS = 120;
-const OMEGA = 0.1; // shared angular speed, rad/s
-const RING_SPEED = 0.25; // RING card-steps/s
-const RING_VISIBLE_ANGLE = (80 * Math.PI) / 180;
-const RING_INNER_ANGLE = (45 * Math.PI) / 180;
-const RING_SCALE_ANGLE = (70 * Math.PI) / 180;
-const RING_TILT_LIMIT = (35 * Math.PI) / 180;
-const SPHERE_YAW_SPEED = 0.12;
-const TAU = Math.PI * 2;
-
-const RING_PALETTE = [
-  "#2a1519",
-  "#3a1a20",
-  "#4a1d26",
-  "#5a232d",
-  "#722F37",
-] as const;
-
-type CardState = {
-  x: number;
-  y: number;
-  rot: number;
-  scale: number;
-  opacity: number;
-  blur: number;
-};
-
-type CardTarget = CardState & {
-  rendered: boolean;
-  zIndex: number;
-  pointerEvents: boolean;
-  focus: number;
-};
-
-type RenderedStyle = {
-  x: number;
-  y: number;
-  rot: number;
-  scale: number;
-  opacity: number;
-  blur: number;
-  filter: string;
-  zIndex: number;
-  visibility: string;
-  pointerEvents: string;
-  willChange: string;
-};
-
-type Size = {
-  width: number;
-  height: number;
-  cardWidth: number;
-  cardHeight: number;
-  viewportWidth: number;
+type Pose = {
+  position: Vector3;
+  quaternion: Quaternion;
+  visible: boolean;
+  depth: number; // 1 front, 0 back
+  cardScale: number;
 };
 
 type Controls = {
-  rotY: number;
-  rotX: number;
-  velY: number;
-  velX: number;
   dragging: boolean;
   lastX: number;
   lastY: number;
   moved: number;
+  velX: number;
+  velY: number;
   touchAxis: "horizontal" | "vertical" | null;
 };
 
-type StyleWrite = {
-  button: HTMLButtonElement;
-  property: keyof CSSStyleDeclaration;
-  value: string;
-};
+const FEATURED_NAMES = [
+  "AWS",
+  "Kubernetes",
+  "Docker",
+  "Terraform",
+  "Linux",
+  "Azure DevOps",
+  "Jenkins",
+  "Ansible",
+  "Git",
+  "Python",
+  "Prometheus",
+  "Grafana",
+] as const;
 
-type Vector3 = { x: number; y: number; z: number };
-type Quaternion = { w: number; x: number; y: number; z: number };
+const FEATURED_TOOLS = FEATURED_NAMES.map((name) => {
+  const found = showcaseTools.find((tool) => tool.name === name);
+  return found ?? { name, logo: name.toLowerCase(), category: "Tool" };
+});
 
-const IDENTITY_QUATERNION: Quaternion = { w: 1, x: 0, y: 0, z: 0 };
-const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+const CARD_W = 140;
+const CARD_H = 210;
+const PERSPECTIVE = 2000;
+const STAGE_MARGIN = 24;
+const TRANSITION_MS = 700;
+const CLICK_DISTANCE = 6;
+const FRICTION = 0.92;
+const TAU = Math.PI * 2;
+
+const WINE_SHADES = ["#2a1519", "#4a1d26", "#3a1a20", "#5a232d"] as const;
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
 }
-
-function wrapPeriodic(value: number, period: number) {
-  if (!Number.isFinite(value) || period <= 0) return 0;
-  const wrapped = ((value + period / 2) % period + period) % period - period / 2;
-  return wrapped === -period / 2 ? period / 2 : wrapped;
+function easeOutCubic(t: number) {
+  return 1 - Math.pow(1 - clamp(t, 0, 1), 3);
+}
+function wrapAngle(value: number) {
+  const wrapped = ((((value + Math.PI) % TAU) + TAU) % TAU) - Math.PI;
+  return wrapped === -Math.PI ? Math.PI : wrapped;
+}
+function lerp(a: number, b: number, t: number) {
+  return a + (b - a) * t;
 }
 
-function metricsFor(viewportWidth: number) {
-  if (viewportWidth >= 1024) return { cardWidth: 104, cardHeight: 138 };
-  if (viewportWidth >= 640) return { cardWidth: 92, cardHeight: 122 };
-  return { cardWidth: 78, cardHeight: 104 };
-}
+const TMP_POS = new Vector3();
+const TMP_SCALE = new Vector3(1, 1, 1);
+const TMP_MAT = new Matrix4();
+const TMP_QUAT = new Quaternion();
+const Y_AXIS = new Vector3(0, 1, 0);
+const X_AXIS = new Vector3(1, 0, 0);
+const Z_AXIS = new Vector3(0, 0, 1);
 
-function hiddenTarget(x: number, y: number): CardTarget {
-  return {
-    x,
-    y,
-    rot: 0,
-    scale: 0.88,
-    opacity: 0,
-    blur: 0,
-    rendered: false,
-    zIndex: 0,
-    pointerEvents: false,
-    focus: 0,
-  };
-}
-
-function evenlySpaced(count: number, desired: number) {
-  const total = Math.max(0, Math.min(count, Math.round(desired)));
-  if (total >= count) return Array.from({ length: count }, (_, index) => index);
-  if (!total) return [];
-  const selected = new Set<number>();
-  for (let index = 0; index < total; index += 1) {
-    selected.add(Math.min(count - 1, Math.floor((index * count) / total)));
+function quatFacingOutward(normal: Vector3): Quaternion {
+  const n = normal.clone().normalize();
+  const dot = n.z;
+  const q = new Quaternion();
+  if (dot > 0.9999) {
+    q.identity();
+  } else if (dot < -0.9999) {
+    q.setFromAxisAngle(Y_AXIS, Math.PI);
+  } else {
+    const axis = new Vector3(0, 0, 1).cross(n).normalize();
+    const angle = Math.acos(clamp(dot, -1, 1));
+    q.setFromAxisAngle(axis, angle);
   }
-  return [...selected].sort((a, b) => a - b);
+  return q;
 }
 
-function quatMultiply(a: Quaternion, b: Quaternion): Quaternion {
-  return {
-    w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
-    x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
-    y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
-    z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
-  };
+function quatFacingViewer(tiltZ: number): Quaternion {
+  return new Quaternion().setFromAxisAngle(Z_AXIS, tiltZ);
 }
 
-function quatNormalize(value: Quaternion): Quaternion {
-  const length = Math.hypot(value.w, value.x, value.y, value.z) || 1;
-  return {
-    w: value.w / length,
-    x: value.x / length,
-    y: value.y / length,
-    z: value.z / length,
-  };
+// Icosahedron vertices (12), normalized.
+function icosahedronVertices(): Vector3[] {
+  const phi = (1 + Math.sqrt(5)) / 2;
+  const verts = [
+    new Vector3(-1, phi, 0),
+    new Vector3(1, phi, 0),
+    new Vector3(-1, -phi, 0),
+    new Vector3(1, -phi, 0),
+    new Vector3(0, -1, phi),
+    new Vector3(0, 1, phi),
+    new Vector3(0, -1, -phi),
+    new Vector3(0, 1, -phi),
+    new Vector3(phi, 0, -1),
+    new Vector3(phi, 0, 1),
+    new Vector3(-phi, 0, -1),
+    new Vector3(-phi, 0, 1),
+  ];
+  return verts.map((v) => v.normalize());
 }
 
-function quatFromAxisAngle(axis: Vector3, angle: number): Quaternion {
-  const length = Math.hypot(axis.x, axis.y, axis.z) || 1;
-  const half = angle / 2;
-  const sin = Math.sin(half);
-  return quatNormalize({
-    w: Math.cos(half),
-    x: (axis.x / length) * sin,
-    y: (axis.y / length) * sin,
-    z: (axis.z / length) * sin,
-  });
-}
-
-function quatRotate(rotation: Quaternion, vector: Vector3): Vector3 {
-  const pure: Quaternion = { w: 0, ...vector };
-  const inverse: Quaternion = {
-    w: rotation.w,
-    x: -rotation.x,
-    y: -rotation.y,
-    z: -rotation.z,
-  };
-  const rotated = quatMultiply(quatMultiply(rotation, pure), inverse);
-  return { x: rotated.x, y: rotated.y, z: rotated.z };
-}
-
-function fibonacciPoints(count: number): Vector3[] {
-  return Array.from({ length: count }, (_, index) => {
-    const y = 1 - ((index + 0.5) / count) * 2;
-    const ring = Math.sqrt(Math.max(0, 1 - y * y));
-    const theta = index * GOLDEN_ANGLE;
-    return {
-      x: Math.cos(theta) * ring,
-      y,
-      z: Math.sin(theta) * ring,
-    };
-  });
-}
-
-const FIBONACCI_POINTS = fibonacciPoints(showcaseTools.length);
-
-function applyFx(
-  targets: CardTarget[],
-  renderedIndices: number[],
-  enabled: boolean,
-  maxBlur: number,
-) {
-  if (!enabled) return;
-  const candidates = renderedIndices
-    .slice()
-    .sort((a, b) => targets[b].focus - targets[a].focus)
-    .slice(0, 12);
-  const allowed = new Set(candidates);
-
-  for (const index of renderedIndices) {
-    if (!allowed.has(index)) {
-      targets[index].blur = 0;
-      continue;
-    }
-    const blur = clamp((1 - targets[index].focus) * maxBlur, 0, maxBlur);
-    targets[index].blur = Math.round(blur * 2) / 2;
+function layoutConfig(layout: Layout) {
+  switch (layout) {
+    case "BARREL":
+      return { radius: 280, cameraTiltX: -8 * (Math.PI / 180), cardScale: 1, visibleCount: 12 };
+    case "HELIX":
+      return { radius: 280, cameraTiltX: 0, cardScale: 1, visibleCount: 12 };
+    case "RING":
+      return { radius: 470, cameraTiltX: 0, cardScale: 1.15, visibleCount: 5 };
+    case "SPHERE":
+      return { radius: 250, cameraTiltX: 0, cardScale: 1, visibleCount: 12 };
   }
 }
 
-function buildTargets({
-  layout,
-  width,
-  height,
-  cardWidth,
-  cardHeight,
-  viewportWidth,
-  phase,
-  orientation,
-  reducedCards,
-}: {
-  layout: Layout;
-  width: number;
-  height: number;
-  cardWidth: number;
-  cardHeight: number;
-  viewportWidth: number;
-  phase: number;
-  orientation: Quaternion;
-  reducedCards: boolean;
-}) {
-  const count = showcaseTools.length;
-  const cx = width / 2;
-  const cy = height / 2;
-  const targets = Array.from({ length: count }, () => hiddenTarget(cx, cy));
-  const renderedIndices: number[] = [];
+function makePose(position: Vector3, quaternion: Quaternion, visible: boolean, depth: number, cardScale: number): Pose {
+  return { position, quaternion, visible, depth: clamp(depth, 0, 1), cardScale };
+}
 
-  if (!width || !height || !count) return { targets, renderedIndices };
+// Base (unfitted) layout pose.
+function computeLayoutBase(
+  layout: Layout,
+  count: number,
+  index: number,
+  phase: number,
+  orientation: Quaternion,
+  stageW = 1200,
+  stageH = 620,
+): Pose {
+  const cfg = layoutConfig(layout);
 
   if (layout === "RING") {
-    const radius = Math.max(1, Math.min(0.46 * width, 1.0 * height));
-    const step = (cardWidth * 1.28) / radius;
-    const yTop = 0.24 * height;
-    const wheelCenterY = yTop + radius;
-    const period = count * step;
-    const rendered = (theta: number) => Math.abs(theta) <= RING_VISIBLE_ANGLE;
-
-    for (let index = 0; index < count; index += 1) {
-      const theta = wrapPeriodic(index * step + phase, period);
-      const absoluteAngle = Math.abs(theta);
-      if (!rendered(theta)) continue;
-
-      const target = targets[index];
-      const angleProgress = clamp(absoluteAngle / RING_VISIBLE_ANGLE, 0, 1);
-      const fadeStart = RING_INNER_ANGLE; // 45°
-      const fadeEnd = RING_VISIBLE_ANGLE; // 80°
-      const inFull = absoluteAngle <= fadeStart;
-      const opacity = inFull
-        ? 1
-        : absoluteAngle <= fadeEnd
-          ? 1 - (absoluteAngle - fadeStart) / (fadeEnd - fadeStart)
-          : 0;
-
-      target.rendered = true;
-      target.x = cx + radius * Math.sin(theta);
-      target.y = wheelCenterY - radius * Math.cos(theta);
-      target.rot = clamp(theta, -RING_TILT_LIMIT, RING_TILT_LIMIT); // output in degrees below
-      // `rot` remains radians internally; rendering converts to degrees.
-      target.scale = 1 - 0.15 * clamp(absoluteAngle / RING_SCALE_ANGLE, 0, 1);
-      target.opacity = clamp(opacity, 0, 1);
-      target.zIndex = Math.round(50 - absoluteAngle * (180 / Math.PI));
-      target.pointerEvents = true;
-      target.focus = 1 - angleProgress;
-      renderedIndices.push(index);
-    }
-    return { targets, renderedIndices };
-  }
-
-  if (layout === "HELIX") {
-    const cardsPerTurn = 12;
-    const angleStep = TAU / cardsPerTurn;
-    const turns = count / cardsPerTurn;
-    const radiusX = Math.min(0.34 * width, 300);
-    const hSpan = Math.max(0, height - cardHeight - 40);
-    let frontScale = 0.85;
-    const pitchPerTurn = hSpan / Math.max(0.001, turns);
-    const requiredPitch = 1.15 * cardHeight * frontScale;
-    if (pitchPerTurn < requiredPitch) {
-      frontScale = clamp(pitchPerTurn / (1.15 * cardHeight), 0.55, 0.85);
-    }
-    if (radiusX * angleStep < 1.15 * cardWidth * frontScale) {
-      frontScale = clamp(
-        (radiusX * angleStep) / (1.15 * cardWidth),
-        0.55,
-        frontScale,
-      );
-    }
-
-    const startY = cy - hSpan / 2;
-    for (let index = 0; index < count; index += 1) {
-      const angle = index * angleStep + phase;
-      const z = clamp(Math.cos(angle), -1, 1);
-      const target = targets[index];
-      target.rendered = true;
-      target.x = cx + radiusX * Math.sin(angle);
-      target.y = startY + (index / Math.max(1, count - 1)) * hSpan;
-      target.rot = 0;
-      target.scale = clamp(
-        0.55 + (frontScale - 0.55) * ((z + 1) / 2),
-        z < 0 ? 0.35 : 0.55,
-        z < 0 ? 0.55 : frontScale,
-      );
-      if (z < 0) target.scale = Math.min(target.scale, 0.55);
-      target.opacity = z >= 0 ? 0.55 + 0.45 * z : 0.12;
-      if (z < 0) target.opacity = Math.min(target.opacity, 0.18);
-      target.zIndex = Math.round((z + 1) * 50);
-      target.pointerEvents = z >= 0;
-      target.focus = (z + 1) / 2;
-      renderedIndices.push(index);
-    }
-    return { targets, renderedIndices };
+    // Responsive radius: about 470px on desktop, scaled down on small stages.
+    const radius = Math.max(260, Math.min(cfg.radius, stageW * 0.42, stageH * 0.82));
+    const step = (30 * Math.PI) / 180; // 30 degrees
+    const angle = index * step + phase; // 0 = top
+    // Wheel center is below stage center so top card (angle=0) sits at stage center.
+    const centerY = radius;
+    const x = Math.sin(angle) * radius;
+    const y = -Math.cos(angle) * radius + centerY; // top card at y=0
+    const z = 0;
+    const a = wrapAngle(angle);
+    // Only 5 visible: -2,-1,0,1,2 steps
+    const visible = Math.abs(a) <= step * 2 + 0.01;
+    const depth = visible ? 1 - Math.abs(a) / (step * 2.2) : 0;
+    const tilt = a; // follow the circle
+    const q = quatFacingViewer(tilt);
+    return makePose(new Vector3(x, y, z), q, visible, depth, cfg.cardScale);
   }
 
   if (layout === "BARREL") {
-    const rows = 3;
-    const perRow = Math.ceil(count / rows);
-    const radiusX = Math.min(0.36 * width, 320);
-    let frontScale = viewportWidth < 640 ? 0.7 : 0.85;
-    if (radiusX * (TAU / perRow) < 1.15 * cardWidth * frontScale) frontScale = 0.75;
-    if (radiusX * (TAU / perRow) < 1.15 * cardWidth * frontScale) {
-      frontScale = clamp(
-        (radiusX * (TAU / perRow)) / (1.15 * cardWidth),
-        0.55,
-        0.75,
-      );
-    }
-
-    const rowSpacing = cardHeight * frontScale * 1.2;
-    const startY = cy - ((rows - 1) * rowSpacing) / 2;
-    const renderedCount = reducedCards ? Math.max(12, Math.floor(count * 0.75)) : count;
-    const renderedSet = new Set(evenlySpaced(count, renderedCount));
-
-    for (let index = 0; index < count; index += 1) {
-      if (!renderedSet.has(index)) continue;
-      const row = index % rows;
-      const j = Math.floor(index / rows);
-      const angle = (j / perRow) * TAU + phase + row * (Math.PI / perRow);
-      const z = clamp(Math.cos(angle), -1, 1);
-      const target = targets[index];
-      target.rendered = true;
-      target.x = cx + radiusX * Math.sin(angle);
-      target.y = startY + row * rowSpacing;
-      target.rot = 0;
-      target.scale = clamp(
-        0.55 + (frontScale - 0.55) * ((z + 1) / 2),
-        z < 0 ? 0.35 : 0.55,
-        z < 0 ? 0.55 : frontScale,
-      );
-      if (z < 0) target.scale = Math.min(target.scale, 0.55);
-      target.opacity = z >= 0 ? 0.55 + 0.45 * z : 0.12;
-      if (z < 0) target.opacity = Math.min(target.opacity, 0.18);
-      target.zIndex = Math.round((z + 1) * 50);
-      target.pointerEvents = z >= 0;
-      target.focus = (z + 1) / 2;
-      renderedIndices.push(index);
-    }
-    return { targets, renderedIndices };
+    // ONE row, 30deg apart
+    const radius = Math.max(180, Math.min(cfg.radius, stageW * 0.28));
+    const step = (30 * Math.PI) / 180;
+    const angle = index * step + phase;
+    const x = Math.sin(angle) * radius;
+    const y = 0;
+    const z = Math.cos(angle) * radius;
+    // face outward
+    const normal = new Vector3(Math.sin(angle), 0, Math.cos(angle));
+    const q = quatFacingOutward(normal);
+    // apply camera tilt rotateX(-8deg) to the whole scene via pose transform (baked here for simplicity)
+    const tilt = new Quaternion().setFromAxisAngle(X_AXIS, cfg.cameraTiltX);
+    const pos = new Vector3(x, y, z).applyQuaternion(tilt);
+    // also rotate the card normal/quat by tilt
+    const qWorld = tilt.clone().multiply(q);
+    const worldNormal = normal.clone().applyQuaternion(tilt).normalize();
+    const depth = (worldNormal.z + 1) / 2;
+    return makePose(pos, qWorld, true, depth, cfg.cardScale);
   }
 
-  // SPHERE — full quaternion rotation; no clamped yaw/pitch or 2D wiggle.
-  const renderedCount = viewportWidth >= 1024 ? 24 : 16;
-  const renderedSet = new Set(
-    evenlySpaced(
-      count,
-      reducedCards ? Math.max(12, renderedCount * 0.75) : renderedCount,
-    ),
-  );
-  const radius = Math.max(
-    0,
-    0.5 * Math.min(width, height) - cardHeight * 0.35 - 8,
-  );
-
-  for (let index = 0; index < count; index += 1) {
-    if (!renderedSet.has(index)) continue;
-    const source = FIBONACCI_POINTS[index];
-    const point = quatRotate(orientation, source);
-    const z = clamp(point.z, -1, 1);
-    const perspectiveFactor = 1 / (1 - 0.25 * z);
-    const target = targets[index];
-    target.rendered = true;
-    target.x = cx + point.x * radius * perspectiveFactor;
-    target.y = cy + point.y * radius * perspectiveFactor;
-    target.rot = 0;
-    target.scale = 0.4 + 0.15 * (z + 1);
-    target.opacity = z >= 0 ? 0.55 + 0.45 * z : 0.12;
-    if (z < 0) {
-      target.scale = Math.min(target.scale, 0.55);
-      target.opacity = Math.min(target.opacity, 0.18);
-    }
-    target.zIndex = Math.round((z + 1) * 50);
-    target.pointerEvents = z >= 0;
-    target.focus = (z + 1) / 2;
-    renderedIndices.push(index);
+  if (layout === "HELIX") {
+    const radius = Math.max(170, Math.min(cfg.radius, stageW * 0.28));
+    const cardsPerTurn = 10;
+    const angleStep = TAU / cardsPerTurn;
+    const risePerCard = 28;
+    const total = count;
+    const mid = (total - 1) / 2;
+    const angle = index * angleStep + phase;
+    const y = (index - mid) * risePerCard; // centered vertically
+    const x = Math.sin(angle) * radius;
+    const z = Math.cos(angle) * radius;
+    const normal = new Vector3(Math.sin(angle), 0, Math.cos(angle));
+    const q = quatFacingOutward(normal);
+    const depth = (z / radius + 1) / 2;
+    return makePose(new Vector3(x, y, z), q, true, depth, cfg.cardScale);
   }
-  return { targets, renderedIndices };
+
+  // SPHERE: icosahedron vertices
+  const radius = Math.max(150, Math.min(cfg.radius, stageW * 0.24, stageH * 0.34));
+  // Use a stable reordered list where first is front-facing.
+  const ordered = reorderedIcosahedron();
+  const p = ordered[index % ordered.length].clone();
+  // math y-up to CSS y-down
+  const local = new Vector3(p.x, -p.y, p.z);
+  local.applyQuaternion(orientation);
+  const pos = local.multiplyScalar(radius);
+  const normal = pos.clone().normalize();
+  const q = quatFacingOutward(normal);
+  const depth = (normal.z + 1) / 2;
+  // card scale: reduce if needed to avoid intersection (computed later via fit, but keep 1 here)
+  return makePose(pos, q, true, depth, cfg.cardScale);
 }
 
-function readTranslateXY(transform: string) {
-  const match = transform.match(
-    /translate3d\((-?[\d.]+)px,\s*(-?[\d.]+)px,\s*0(?:px)?\)/,
-  );
-  return { x: Number(match?.[1] ?? 0), y: Number(match?.[2] ?? 0) };
-}
-
-function writeTranslateXY(transform: string, x: number, y: number) {
-  return transform.replace(
-    /translate3d\((-?[\d.]+)px,\s*(-?[\d.]+)px,\s*0(?:px)?\)/,
-    `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`,
-  );
-}
-
-function relaxRenderedCards(buttons: HTMLButtonElement[]) {
-  const active = buttons.filter(
-    (button) =>
-      button.style.visibility === "visible" &&
-      Number(button.style.opacity || 0) > 0.4,
-  );
-  if (active.length < 2) return;
-
-  for (let iteration = 0; iteration < 12; iteration += 1) {
-    // Read all rendered rectangles first.
-    const rects = active.map((button) => button.getBoundingClientRect());
-    const shifts = active.map(() => ({ x: 0, y: 0 }));
-    let changed = false;
-
-    for (let a = 0; a < active.length; a += 1) {
-      for (let b = a + 1; b < active.length; b += 1) {
-        const first = rects[a];
-        const second = rects[b];
-        const overlapX =
-          Math.min(first.right, second.right) - Math.max(first.left, second.left);
-        const overlapY =
-          Math.min(first.bottom, second.bottom) - Math.max(first.top, second.top);
-        if (overlapX <= 0 || overlapY <= 0) continue;
-
-        // Fully separating penetration is stronger than merely reaching the
-        // 6% violation threshold. CSS rendered rectangles include Z rotation.
-
-        if (overlapX < overlapY) {
-          const direction =
-            first.left + first.width / 2 < second.left + second.width / 2 ? -1 : 1;
-          const amount = overlapX / 2;
-          shifts[a].x += direction * amount;
-          shifts[b].x -= direction * amount;
-        } else {
-          const direction =
-            first.top + first.height / 2 < second.top + second.height / 2 ? -1 : 1;
-          const amount = overlapY / 2;
-          shifts[a].y += direction * amount;
-          shifts[b].y -= direction * amount;
-        }
-        changed = true;
-      }
+function reorderedIcosahedron(): Vector3[] {
+  // Put a vertex that maps to front (0,0,1) first, then spread nicely.
+  const verts = icosahedronVertices();
+  // Find vertex with max z
+  let frontIdx = 0;
+  for (let i = 1; i < verts.length; i++) if (verts[i].z > verts[frontIdx].z) frontIdx = i;
+  const ordered: Vector3[] = [];
+  const used = new Set<number>();
+  // greedy nearest-by-angle ordering for stability
+  let current = frontIdx;
+  for (let k = 0; k < verts.length; k++) {
+    ordered.push(verts[current]);
+    used.add(current);
+    // pick next closest not used (by angular distance)
+    let best = -1;
+    let bestDot = -2;
+    for (let i = 0; i < verts.length; i++) {
+      if (used.has(i)) continue;
+      const dot = verts[current].dot(verts[i]);
+      if (dot > bestDot) { bestDot = dot; best = i; }
     }
-
-    if (!changed) break;
-
-    // Write only colliding cards after all reads, preserving the one
-    // `translate3d + rotate(Z) + scale` transform per card.
-    for (let index = 0; index < active.length; index += 1) {
-      if (!shifts[index].x && !shifts[index].y) continue;
-      const button = active[index];
-      const current = readTranslateXY(button.style.transform);
-      const nextX = current.x + shifts[index].x;
-      const nextY = current.y + shifts[index].y;
-      button.style.transform = writeTranslateXY(button.style.transform, nextX, nextY);
-    }
+    if (best === -1) break;
+    current = best;
   }
+  return ordered;
 }
 
-function clampRenderedInside(
-  buttons: HTMLButtonElement[],
-  bounds: DOMRect,
-  allowBottomClip = false,
-) {
-  const rendered = buttons.filter(
-    (button) =>
-      button.style.visibility === "visible" &&
-      button.style.opacity !== "0",
-  );
-  if (!rendered.length) return;
-
-  const rects = rendered.map((button) => button.getBoundingClientRect());
-  const writes = rendered.map((button, index) => {
-    const rect = rects[index];
-    let dx = 0;
-    let dy = 0;
-    const left = bounds.left + 1;
-    const right = bounds.right - 1;
-    const top = bounds.top + 1;
-    const bottom = allowBottomClip ? Number.POSITIVE_INFINITY : bounds.bottom - 1;
-
-    if (rect.left < left) dx = left - rect.left;
-    else if (rect.right > right) dx = right - rect.right;
-    if (rect.top < top) dy = top - rect.top;
-    else if (rect.bottom > bottom) dy = bottom - rect.bottom;
-
-    const current = readTranslateXY(button.style.transform);
-    return { button, dx, dy, current };
+// Project card corners to screen space (centered at 0,0) with perspective.
+function projectCorners(
+  pose: Pose,
+  cardW: number,
+  cardH: number,
+  sceneScale: number,
+  perspective: number,
+): { x: number; y: number }[] {
+  const hw = (cardW * pose.cardScale * sceneScale) / 2;
+  const hh = (cardH * pose.cardScale * sceneScale) / 2;
+  const pos = pose.position.clone().multiplyScalar(sceneScale);
+  const corners = [
+    new Vector3(-hw, -hh, 0),
+    new Vector3(hw, -hh, 0),
+    new Vector3(hw, hh, 0),
+    new Vector3(-hw, hh, 0),
+  ];
+  return corners.map((c) => {
+    c.applyQuaternion(pose.quaternion);
+    c.add(pos);
+    const z = c.z;
+    const s = perspective / (perspective - z);
+    return { x: c.x * s, y: c.y * s };
   });
-
-  for (const { button, dx, dy, current } of writes) {
-    if (!dx && !dy) continue;
-    button.style.transform = writeTranslateXY(
-      button.style.transform,
-      current.x + dx,
-      current.y + dy,
-    );
-  }
 }
 
-function createRenderedStyle(): RenderedStyle {
-  return {
-    x: Number.NaN,
-    y: Number.NaN,
-    rot: Number.NaN,
-    scale: Number.NaN,
-    opacity: Number.NaN,
-    blur: Number.NaN,
-    filter: "",
-    zIndex: -1,
-    visibility: "",
-    pointerEvents: "",
-    willChange: "",
-  };
-}
+function computeFitScale(
+  layout: Layout,
+  count: number,
+  stageW: number,
+  stageH: number,
+  perspective: number,
+  margin: number,
+): number {
+  if (stageW <= 0 || stageH <= 0) return 1;
+  if (layout === "RING") return 1; // RING intentionally clips bottom
 
-if (import.meta.env.DEV && typeof window !== "undefined") {
-  window.__checkOverlap = () => {
-    const cards = [...document.querySelectorAll<HTMLButtonElement>(".skill-card")]
-      .map((button) => {
-        const rect = button.getBoundingClientRect();
-        const style = getComputedStyle(button);
-        return {
-          name: button.getAttribute("aria-label") ?? "unknown",
-          rect,
-          area: rect.width * rect.height,
-          rendered:
-            style.visibility === "visible" && Number(style.opacity) > 0.4,
-        };
-      })
-      .filter((card) => card.rendered && card.area > 0);
+  const availW = Math.max(100, stageW - margin * 2);
+  const availH = Math.max(100, stageH - margin * 2);
 
-    const violations: Array<{
-      a: string;
-      b: string;
-      overlapArea: number;
-      overlapFraction: number;
-      threshold: number;
-    }> = [];
+  let maxX = 0;
+  let maxY = 0;
+  const sampleAngles = 72;
 
-    for (let a = 0; a < cards.length; a += 1) {
-      for (let b = a + 1; b < cards.length; b += 1) {
-        const first = cards[a];
-        const second = cards[b];
-        const overlapWidth = Math.max(
-          0,
-          Math.min(first.rect.right, second.rect.right) -
-            Math.max(first.rect.left, second.rect.left),
-        );
-        const overlapHeight = Math.max(
-          0,
-          Math.min(first.rect.bottom, second.rect.bottom) -
-            Math.max(first.rect.top, second.rect.top),
-        );
-        const overlapArea = overlapWidth * overlapHeight;
-        const smallerArea = Math.min(first.area, second.area);
-        const threshold = 0.06 * smallerArea;
-        if (overlapArea >= threshold && overlapArea > 0) {
-          const violation = {
-            a: first.name,
-            b: second.name,
-            overlapArea,
-            overlapFraction: overlapArea / smallerArea,
-            threshold,
-          };
-          violations.push(violation);
-          console.error("[__checkOverlap]", violation);
+  for (let s = 0; s < sampleAngles; s++) {
+    const phase = (s / sampleAngles) * TAU;
+    // For sphere, also sample some orientations.
+    const orientations: Quaternion[] = [];
+    if (layout === "SPHERE") {
+      for (let t = 0; t < 12; t++) {
+        const yaw = (t / 12) * TAU;
+        const pitch = Math.sin(yaw * 2) * 0.35;
+        const q = new Quaternion().setFromAxisAngle(Y_AXIS, yaw).multiply(new Quaternion().setFromAxisAngle(X_AXIS, pitch));
+        orientations.push(q);
+      }
+    } else {
+      orientations.push(new Quaternion()); // identity
+    }
+
+    for (const orientation of orientations) {
+      for (let i = 0; i < count; i++) {
+        const pose = computeLayoutBase(layout, count, i, layout === "SPHERE" ? 0 : phase, orientation, stageW, stageH);
+        if (!pose.visible) continue;
+        const pts = projectCorners(pose, CARD_W, CARD_H, 1, perspective);
+        for (const p of pts) {
+          maxX = Math.max(maxX, Math.abs(p.x));
+          maxY = Math.max(maxY, Math.abs(p.y));
         }
       }
     }
-
-    if (!violations.length) console.log("[__checkOverlap] no violations");
-    return violations;
-  };
-}
-
-declare global {
-  interface Window {
-    __checkOverlap?: () => Array<{
-      a: string;
-      b: string;
-      overlapArea: number;
-      overlapFraction: number;
-      threshold: number;
-    }>;
   }
+
+  if (maxX <= 0 || maxY <= 0) return 1;
+  const scaleX = (availW / 2) / maxX;
+  const scaleY = (availH / 2) / maxY;
+  // Small safety factor for perspective growth on front cards.
+  return Math.min(1, scaleX * 0.98, scaleY * 0.98);
 }
+
+
+
 
 export default function SkillsGallery() {
   const reduce = useReducedMotion();
-  const { ref, active } = useRenderActive<HTMLDivElement>();
+  const { ref: inViewRef, active } = useRenderActive<HTMLDivElement>();
   const [webgl, setWebgl] = useState<boolean | null>(null);
   const [layout, setLayout] = useState<Layout>("RING");
-  const [fx, setFx] = useState(() =>
-    typeof window === "undefined" ? true : window.innerWidth >= 640,
-  );
+  const [fx, setFx] = useState(() => (typeof window === "undefined" ? true : window.innerWidth >= 640));
   const [selected, setSelected] = useState<number | null>(null);
   const [infoOpen, setInfoOpen] = useState(false);
-  const [performanceMode, setPerformanceMode] = useState(false);
 
-  const controls = useRef<Controls>({
-    rotY: 0,
-    rotX: 0,
-    velY: 0,
-    velX: 0,
-    dragging: false,
-    lastX: 0,
-    lastY: 0,
-    moved: 0,
-    touchAxis: null,
-  });
-  const orientationRef = useRef<Quaternion>({ ...IDENTITY_QUATERNION });
-  const sphereAutoTimeRef = useRef(0);
-  const snapTargetRef = useRef<number | null>(null);
-  const snapFromRef = useRef(0);
-  const snapElapsedRef = useRef(0);
-  const cardRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const cardStates = useRef<CardState[]>(
-    showcaseTools.map(() => ({ x: 0, y: 0, rot: 0, scale: 1, opacity: 0, blur: 0 })),
-  );
-  const renderedStyles = useRef<RenderedStyle[]>(
-    showcaseTools.map(() => createRenderedStyle()),
-  );
-  const sizeRef = useRef<Size>({
-    width: 0,
-    height: 0,
-    cardWidth: 104,
-    cardHeight: 138,
-    viewportWidth: 1440,
-  });
-  const selectedRef = useRef<number | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const cardRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const controls = useRef<Controls>({ dragging: false, lastX: 0, lastY: 0, moved: 0, velX: 0, velY: 0, touchAxis: null });
+
+  const phaseRef = useRef(0);
+  const orientationRef = useRef(new Quaternion());
+  const autoTimeRef = useRef(0);
+  const lastTsRef = useRef<number | null>(null);
+  const rafRef = useRef(0);
+  const ringSnapRafRef = useRef(0);
+
+  const cancelRingSnap = () => {
+    if (ringSnapRafRef.current) {
+      cancelAnimationFrame(ringSnapRafRef.current);
+      ringSnapRafRef.current = 0;
+    }
+  };
+
   const layoutRef = useRef<Layout>(layout);
   const fxRef = useRef(fx);
   const reduceRef = useRef(reduce === true);
+  const selectedRef = useRef<number | null>(null);
+  const activeRef = useRef(active);
 
-  const tools = showcaseTools;
+  const tools = FEATURED_TOOLS;
+  const count = tools.length;
   const selectedTool = selected !== null ? tools[selected] : null;
-  const renderedFx = fx && !performanceMode;
   const fallback = reduce === true || webgl === false;
   const loading = webgl === null;
 
-  useEffect(() => setWebgl(supportsWebGL()), []);
+  // Fit scales per layout (updated on resize)
+  const fitScalesRef = useRef<Record<Layout, number>>({ HELIX: 1, BARREL: 1, RING: 1, SPHERE: 1 });
+  const sphereCardScaleRef = useRef(1);
+  const currentFitRef = useRef(1);
+  const currentSphereCardScaleRef = useRef(1);
+
+  // Transition state
+  const transitionRef = useRef<{
+    from: Layout;
+    to: Layout;
+    start: number;
+    duration: number;
+    fromPos: Vector3[];
+    fromQuat: Quaternion[];
+    fromDepth: number[];
+    fromVisible: boolean[];
+    fromCardScale: number[];
+    fromFit: number;
+    fromSphereCardScale: number;
+  } | null>(null);
+
+  // Current rendered pose cache
+  const currentPos = useRef<Vector3[]>(tools.map(() => new Vector3()));
+  const currentQuat = useRef<Quaternion[]>(tools.map(() => new Quaternion()));
+  const currentDepth = useRef<number[]>(tools.map(() => 1));
+  const currentVisible = useRef<boolean[]>(tools.map(() => true));
+  const currentCardScale = useRef<number[]>(tools.map(() => 1));
+
+  const sizeRef = useRef({ width: 0, height: 0 });
+
+  useEffect(() => { setWebgl(supportsWebGL()); }, []);
+  useEffect(() => { selectedRef.current = selected; }, [selected]);
+  useEffect(() => { fxRef.current = fx; }, [fx]);
+  useEffect(() => { reduceRef.current = reduce === true; }, [reduce]);
+  useEffect(() => { activeRef.current = active; }, [active]);
+
+  const setStageRefs = (node: HTMLDivElement | null) => {
+    stageRef.current = node;
+    (inViewRef as React.MutableRefObject<HTMLDivElement | null>).current = node;
+  };
+
+  const recomputeFit = () => {
+    const stage = stageRef.current;
+    const width = stage?.clientWidth ?? 0;
+    const height = stage?.clientHeight ?? 0;
+    sizeRef.current = { width, height };
+    const next: Record<Layout, number> = { HELIX: 1, BARREL: 1, RING: 1, SPHERE: 1 };
+    (LAYOUTS as readonly Layout[]).forEach((l) => {
+      next[l] = computeFitScale(l, count, width, height, PERSPECTIVE, STAGE_MARGIN);
+    });
+    fitScalesRef.current = next;
+    // sphere card scale to avoid intersection (based on fitted radius)
+    const sphereFit = next.SPHERE;
+    const baseCardScale = 1;
+    // check intersection
+    const radius = layoutConfig("SPHERE").radius * sphereFit;
+    const minAngle = 1.1071487177940904; // arccos(1/sqrt(5)) ~63.435deg
+    const chord = 2 * radius * Math.sin(minAngle / 2);
+    const maxW = CARD_W * sphereFit * baseCardScale;
+    const maxH = CARD_H * sphereFit * baseCardScale;
+    // use width/height box overlap proxy: ensure distance between centers > projected card size in local plane
+    // stricter: diagonal*0.5 < chord*0.5
+    const needed = chord * 0.92;
+    const box = Math.max(maxW, maxH);
+    sphereCardScaleRef.current = box > needed ? clamp(needed / box, 0.55, 1) : 1;
+  };
+
   useEffect(() => {
-    selectedRef.current = selected;
-  }, [selected]);
-  useEffect(() => {
-    layoutRef.current = layout;
-    snapTargetRef.current = null;
+    if (fallback) return;
+    const stage = stageRef.current;
+    if (!stage) return;
+    recomputeFit();
+    const ro = new ResizeObserver(() => recomputeFit());
+    ro.observe(stage);
+    window.addEventListener("resize", recomputeFit, { passive: true });
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", recomputeFit);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fallback]);
+
+  const changeLayout = (next: Layout) => {
+    if (next === layoutRef.current) return;
+    cancelRingSnap();
+    const fromPos = currentPos.current.map((v) => v.clone());
+    const fromQuat = currentQuat.current.map((q) => q.clone());
+    const fromDepth = currentDepth.current.slice();
+    const fromVisible = currentVisible.current.slice();
+    const fromCardScale = currentCardScale.current.slice();
+    transitionRef.current = {
+      from: layoutRef.current,
+      to: next,
+      start: performance.now(),
+      duration: reduceRef.current ? 0 : TRANSITION_MS,
+      fromPos,
+      fromQuat,
+      fromDepth,
+      fromVisible,
+      fromCardScale,
+      fromFit: currentFitRef.current,
+      fromSphereCardScale: currentSphereCardScaleRef.current,
+    };
+    layoutRef.current = next;
+    setLayout(next);
     setSelected(null);
     selectedRef.current = null;
-  }, [layout]);
+    controls.current.velX = 0;
+    controls.current.velY = 0;
+  };
+
+  // Main animation loop
   useEffect(() => {
-    fxRef.current = renderedFx;
-  }, [renderedFx]);
-  useEffect(() => {
-    reduceRef.current = reduce === true;
-    if (reduce) {
-      controls.current.velY = 0;
-      controls.current.velX = 0;
-      snapTargetRef.current = null;
-    }
-  }, [reduce]);
-  useEffect(() => {
-    if (selected !== null && selected >= tools.length) setSelected(null);
-  }, [selected, tools.length]);
-
-  useEffect(() => {
-    if (fallback || !active) return;
-    const stage = ref.current;
-    if (!stage) return;
-
-    let measureTimer = 0;
-    const measure = () => {
-      const firstCard = cardRefs.current.find(Boolean);
-      const viewportWidth = typeof window === "undefined" ? 1440 : window.innerWidth;
-      const fallbackMetrics = metricsFor(viewportWidth);
-      const width = stage.clientWidth;
-      const height = stage.clientHeight;
-      sizeRef.current = {
-        width,
-        height,
-        cardWidth: firstCard?.offsetWidth || fallbackMetrics.cardWidth,
-        cardHeight: firstCard?.offsetHeight || fallbackMetrics.cardHeight,
-        viewportWidth,
-      };
-
-      const cx = width / 2;
-      const cy = height / 2;
-      for (const state of cardStates.current) {
-        if (!Number.isFinite(state.x) || (state.x === 0 && state.y === 0)) {
-          state.x = cx;
-          state.y = cy;
-        }
-      }
-    };
-    const scheduleMeasure = () => {
-      window.clearTimeout(measureTimer);
-      measureTimer = window.setTimeout(measure, 120);
-    };
-
-    measure();
-    const observer = new ResizeObserver(scheduleMeasure);
-    observer.observe(stage);
-    window.addEventListener("resize", scheduleMeasure, { passive: true });
-
-    let frame = 0;
-    let last = performance.now();
-    let slowSince: number | null = null;
-
-    const tick = (now: number) => {
-      frame = requestAnimationFrame(tick);
-      const rawDtMs = Math.max(0, now - last);
-      const dtMs = Math.min(rawDtMs, 50);
-      const delta = Math.min(rawDtMs / 1000, 0.05);
-      last = now;
-
-      const { width, height, cardWidth, cardHeight, viewportWidth } = sizeRef.current;
-      if (!width || !height) return;
+    if (fallback) return;
+    const tick = (ts: number) => {
+      rafRef.current = requestAnimationFrame(tick);
+      if (!activeRef.current) { lastTsRef.current = ts; return; }
+      const last = lastTsRef.current ?? ts;
+      const dt = Math.min((ts - last) / 1000, 0.05);
+      lastTsRef.current = ts;
+      const size = sizeRef.current;
+      if (!size.width || !size.height) return;
 
       const control = controls.current;
       const currentLayout = layoutRef.current;
       const reduceMotion = reduceRef.current;
 
-      if (currentLayout === "SPHERE") {
-        // Apply accumulated trackball velocity first, then slow auto-rotation.
-        if (Math.abs(control.velY) > 0.00001 || Math.abs(control.velX) > 0.00001) {
-          const inertia = quatMultiply(
-            quatMultiply(
-              quatFromAxisAngle({ x: 0, y: 1, z: 0 }, control.velY),
-              quatFromAxisAngle({ x: 1, y: 0, z: 0 }, control.velX),
-            ),
-            orientationRef.current,
-          );
-          orientationRef.current = quatNormalize(inertia);
-          control.velY *= FRICTION;
-          control.velX *= FRICTION;
-        } else if (!control.dragging && !reduceMotion) {
-          // no-op; auto rotation below handles idle drift
-        }
-
-        if (!control.dragging && !reduceMotion) {
-          sphereAutoTimeRef.current += delta;
-          const t = sphereAutoTimeRef.current;
-          const pitchNow = 0.55 * Math.sin(0.15 * t);
-          const pitchBefore = 0.55 * Math.sin(0.15 * (t - delta));
-          const pitchDelta = pitchNow - pitchBefore;
-          const auto = quatMultiply(
-            quatMultiply(
-              quatFromAxisAngle({ x: 0, y: 1, z: 0 }, SPHERE_YAW_SPEED * delta),
-              quatFromAxisAngle({ x: 1, y: 0, z: 0 }, pitchDelta),
-            ),
-            quatMultiply(
-              quatFromAxisAngle({ x: 0, y: 0, z: 1 }, 0.03 * delta),
-              orientationRef.current,
-            ),
-          );
-          orientationRef.current = quatNormalize(auto);
-        }
-      } else if (currentLayout === "RING") {
-        if (snapTargetRef.current !== null) {
-          const target = snapTargetRef.current;
-          if (reduceMotion) {
-            control.rotY = target;
-            snapTargetRef.current = null;
-          } else {
-            snapElapsedRef.current += dtMs;
-            const progress = clamp(snapElapsedRef.current / 400, 0, 1);
-            const eased = 1 - Math.pow(1 - progress, 3);
-            control.rotY = snapFromRef.current + (target - snapFromRef.current) * eased;
-            if (progress >= 1) {
-              control.rotY = target;
-              snapTargetRef.current = null;
-            }
+      // Inertia / auto-rotation
+      if (!control.dragging) {
+        if (currentLayout === "SPHERE") {
+          if (Math.abs(control.velX) > 0.0001 || Math.abs(control.velY) > 0.0001) {
+            const qYaw = new Quaternion().setFromAxisAngle(Y_AXIS, control.velX);
+            const qPitch = new Quaternion().setFromAxisAngle(X_AXIS, control.velY);
+            orientationRef.current.premultiply(qYaw).premultiply(qPitch).normalize();
+            const decay = Math.pow(FRICTION, dt * 60);
+            control.velX *= decay;
+            control.velY *= decay;
+          } else if (!reduceMotion) {
+            autoTimeRef.current += dt;
+            const qYaw = new Quaternion().setFromAxisAngle(Y_AXIS, dt * 0.18);
+            const qPitch = new Quaternion().setFromAxisAngle(X_AXIS, Math.sin(autoTimeRef.current * 0.25) * 0.002);
+            orientationRef.current.premultiply(qYaw).premultiply(qPitch).normalize();
           }
         } else {
-          control.rotY += control.velY;
-          control.velY *= FRICTION;
-          if (!control.dragging && !reduceMotion) control.rotY += delta * currentRingStep() * RING_SPEED;
-          control.velX = 0;
+          if (Math.abs(control.velX) > 0.0001) {
+            phaseRef.current += control.velX;
+            control.velX *= Math.pow(FRICTION, dt * 60);
+          } else if (!reduceMotion) {
+            const speed = currentLayout === "RING" ? 0.22 : 0.16;
+            phaseRef.current += speed * dt;
+          }
+          control.velY *= Math.pow(FRICTION, dt * 60);
         }
-      } else {
-        // HELIX / BARREL — shared slow clockwise phase in every row/turn.
-        control.rotY += control.velY;
-        control.velY *= FRICTION;
-        control.velX = 0;
-        if (!control.dragging && !reduceMotion) control.rotY += OMEGA * delta;
+      }
+      // while dragging, pointer move applies directly and stores vel for inertia
+
+      const transition = transitionRef.current;
+      let tBlend = 1;
+      if (transition) {
+        const elapsed = ts - transition.start;
+        tBlend = transition.duration <= 0 ? 1 : easeOutCubic(elapsed / transition.duration);
+        if (tBlend >= 1) transitionRef.current = null;
       }
 
-      const { targets, renderedIndices } = buildTargets({
-        layout: currentLayout,
-        width,
-        height,
-        cardWidth,
-        cardHeight,
-        viewportWidth,
-        phase: control.rotY,
-        orientation: orientationRef.current,
-        reducedCards: performanceMode,
-      });
+      const targetFit = fitScalesRef.current[currentLayout] ?? 1;
+      const targetSphereCardScale = sphereCardScaleRef.current;
+      const fit = transition && tBlend < 1 ? lerp(transition.fromFit, targetFit, tBlend) : targetFit;
+      const sphereCardScale = transition && tBlend < 1 ? lerp(transition.fromSphereCardScale, targetSphereCardScale, tBlend) : targetSphereCardScale;
+      currentFitRef.current = fit;
+      currentSphereCardScaleRef.current = sphereCardScale;
 
-      if (rawDtMs > 24) {
-        if (slowSince === null) slowSince = now;
-        else if (now - slowSince > 1000 && !performanceMode) {
-          slowSince = null;
-          setPerformanceMode(true);
-          setFx(false);
+      // Scale stage to fit: apply to positions and card size via matrix scale
+      for (let i = 0; i < count; i++) {
+        const base = computeLayoutBase(currentLayout, count, i, phaseRef.current, orientationRef.current, size.width, size.height);
+        // Apply fit + sphere intersection scale
+        const extraCardScale = currentLayout === "SPHERE" ? sphereCardScale : 1;
+        const targetPos = base.position.clone().multiplyScalar(fit);
+        const targetQuat = base.quaternion.clone();
+        const targetDepth = base.depth;
+        const targetVisible = base.visible;
+        const targetCardScale = base.cardScale * fit * extraCardScale;
+
+        let px: number, py: number, pz: number, qw: number, qx: number, qy: number, qz: number, depth: number, cardScale: number, visible: boolean;
+        if (transition && tBlend < 1) {
+          const fp = transition.fromPos[i];
+          const fq = transition.fromQuat[i];
+          px = lerp(fp.x, targetPos.x, tBlend);
+          py = lerp(fp.y, targetPos.y, tBlend);
+          pz = lerp(fp.z, targetPos.z, tBlend);
+          TMP_QUAT.copy(fq).slerp(targetQuat, tBlend);
+          qw = TMP_QUAT.w; qx = TMP_QUAT.x; qy = TMP_QUAT.y; qz = TMP_QUAT.z;
+          depth = lerp(transition.fromDepth[i], targetDepth, tBlend);
+          cardScale = lerp(transition.fromCardScale[i], targetCardScale, tBlend);
+          // visibility: prefer showing during transition except ring edges
+          if (currentLayout === "RING" || transition.from === "RING") {
+            visible = targetVisible || (transition.fromVisible[i] && tBlend < 0.35);
+            if (currentLayout === "RING" && !targetVisible && tBlend > 0.5) visible = false;
+          } else {
+            visible = true;
+          }
+        } else {
+          px = targetPos.x; py = targetPos.y; pz = targetPos.z;
+          qw = targetQuat.w; qx = targetQuat.x; qy = targetQuat.y; qz = targetQuat.z;
+          depth = targetDepth; cardScale = targetCardScale; visible = targetVisible;
         }
-      } else {
-        slowSince = null;
+
+        currentPos.current[i].set(px, py, pz);
+        currentQuat.current[i].set(qx, qy, qz, qw);
+        currentDepth.current[i] = depth;
+        currentVisible.current[i] = visible;
+        currentCardScale.current[i] = cardScale;
+
+        const el = cardRefs.current[i];
+        if (!el) continue;
+
+        // Compose matrix: translate to center of card position, rotate, scale.
+        // Card element is CARD_W x CARD_H with top-left at origin of local space; center it.
+        TMP_POS.set(px - (CARD_W * cardScale) / 2, py - (CARD_H * cardScale) / 2, pz);
+        TMP_SCALE.set(cardScale, cardScale, cardScale);
+        TMP_QUAT.set(qx, qy, qz, qw);
+        TMP_MAT.compose(TMP_POS, TMP_QUAT, TMP_SCALE);
+        const m = TMP_MAT.elements;
+        const matrixStr = `matrix3d(${m[0].toFixed(6)},${m[1].toFixed(6)},${m[2].toFixed(6)},${m[3].toFixed(6)},${m[4].toFixed(6)},${m[5].toFixed(6)},${m[6].toFixed(6)},${m[7].toFixed(6)},${m[8].toFixed(6)},${m[9].toFixed(6)},${m[10].toFixed(6)},${m[11].toFixed(6)},${m[12].toFixed(2)},${m[13].toFixed(2)},${m[14].toFixed(2)},${m[15].toFixed(6)})`;
+
+        // Depth opacity: front 1 -> back 0.3
+        let opacity: number;
+        if (currentLayout === "RING") {
+          opacity = visible ? (0.3 + 0.7 * clamp(depth, 0, 1)) : 0;
+        } else {
+          opacity = 0.3 + 0.7 * clamp(depth, 0, 1);
+        }
+        if (!visible) opacity = 0;
+
+        const brightness = fxRef.current ? 0.78 + 0.22 * clamp(depth, 0, 1) : 1;
+        const filter = fxRef.current && brightness < 0.995 ? `brightness(${brightness.toFixed(3)})` : "none";
+
+        el.style.transform = matrixStr;
+        el.style.opacity = opacity.toFixed(3);
+        el.style.filter = filter;
+        el.style.visibility = opacity > 0.01 ? "visible" : "hidden";
+        el.style.pointerEvents = opacity > 0.35 && visible ? "auto" : "none";
+        el.style.zIndex = String(Math.round(depth * 1000));
       }
-
-      applyFx(targets, renderedIndices, fxRef.current, viewportWidth < 640 ? 1.5 : 3);
-
-      const smoothing = reduceMotion ? 1 : 1 - Math.exp(-dtMs / SMOOTHING_MS);
-      const writes: StyleWrite[] = [];
-      const attributeWrites: Array<{
-        button: HTMLButtonElement;
-        name: "tabIndex" | "frontmost";
-        value: string | number;
-      }> = [];
-
-      // READ first, WRITE after. No per-card DOM reads happen in this loop.
-      for (let index = 0; index < tools.length; index += 1) {
-        const button = cardRefs.current[index];
-        if (!button) continue;
-
-        const state = cardStates.current[index];
-        const target = targets[index];
-        if (state.x === 0 && state.y === 0) {
-          state.x = width / 2;
-          state.y = height / 2;
-        }
-
-        state.x += (target.x - state.x) * smoothing;
-        state.y += (target.y - state.y) * smoothing;
-        state.rot += (target.rot - state.rot) * smoothing;
-        state.scale += (target.scale - state.scale) * smoothing;
-        state.opacity += (target.opacity - state.opacity) * smoothing;
-        state.blur += (target.blur - state.blur) * smoothing;
-
-        const xRounded = Math.round(state.x * 10) / 10;
-        const yRounded = Math.round(state.y * 10) / 10;
-        const rotRounded = Math.round(state.rot * (180 / Math.PI) * 1000) / 1000;
-        const scaleRounded = Math.round(state.scale * 1000) / 1000;
-        const outputX = Math.round((xRounded - cardWidth / 2) * 10) / 10;
-        const outputY = Math.round((yRounded - cardHeight / 2) * 10) / 10;
-        const opacity = clamp(state.opacity, 0, 1);
-        const opacityRounded = Math.round(opacity * 1000) / 1000;
-        const blur = Math.round(clamp(state.blur, 0, 3) * 2) / 2;
-        const brightness = fxRef.current ? 1 - (1 - target.focus) * 0.28 : 1;
-        const filterParts: string[] = [];
-        if (blur > 0) filterParts.push(`blur(${blur.toFixed(1)}px)`);
-        if (fxRef.current && brightness < 0.99) filterParts.push(`brightness(${brightness.toFixed(3)})`);
-        const filter = filterParts.length ? filterParts.join(" ") : "none";
-        const visible = opacity > 0.01 && target.rendered;
-        const visibility = visible ? "visible" : "hidden";
-        const pointerEvents = target.pointerEvents && visible ? "auto" : "none";
-        const willChange = visible ? "transform" : "auto";
-        const targetZIndex = target.rendered ? target.zIndex : 0;
-        const lastRendered = renderedStyles.current[index];
-
-        const transformChanged =
-          !Number.isFinite(lastRendered.x) ||
-          Math.abs(lastRendered.x - xRounded) > 0.1 ||
-          Math.abs(lastRendered.y - yRounded) > 0.1 ||
-          Math.abs(lastRendered.rot - rotRounded) > 0.005 ||
-          Math.abs(lastRendered.scale - scaleRounded) > 0.005;
-
-        if (transformChanged) {
-          lastRendered.x = xRounded;
-          lastRendered.y = yRounded;
-          lastRendered.rot = rotRounded;
-          lastRendered.scale = scaleRounded;
-          const transform = `translate3d(${outputX.toFixed(1)}px, ${outputY.toFixed(
-            1,
-          )}px, 0) rotate(${rotRounded.toFixed(3)}deg) scale(${scaleRounded.toFixed(4)})`;
-          writes.push({ button, property: "transform", value: transform });
-        }
-
-        if (
-          !Number.isFinite(lastRendered.opacity) ||
-          Math.abs(lastRendered.opacity - opacityRounded) > 0.005
-        ) {
-          lastRendered.opacity = opacityRounded;
-          writes.push({ button, property: "opacity", value: opacityRounded.toFixed(3) });
-        }
-
-        if (
-          !Number.isFinite(lastRendered.blur) ||
-          Math.abs(lastRendered.blur - blur) > 0.05 ||
-          lastRendered.filter !== filter
-        ) {
-          lastRendered.blur = blur;
-          lastRendered.filter = filter;
-          writes.push({ button, property: "filter", value: filter });
-        }
-
-        if (lastRendered.zIndex !== targetZIndex) {
-          lastRendered.zIndex = targetZIndex;
-          writes.push({ button, property: "zIndex", value: String(targetZIndex) });
-        }
-
-        if (lastRendered.visibility !== visibility) {
-          lastRendered.visibility = visibility;
-          writes.push({ button, property: "visibility", value: visibility });
-        }
-
-        if (lastRendered.pointerEvents !== pointerEvents) {
-          lastRendered.pointerEvents = pointerEvents;
-          writes.push({ button, property: "pointerEvents", value: pointerEvents });
-        }
-
-        if (lastRendered.willChange !== willChange) {
-          lastRendered.willChange = willChange;
-          writes.push({ button, property: "willChange", value: willChange });
-        }
-
-        attributeWrites.push({ button, name: "tabIndex", value: visible ? 0 : -1 });
-        attributeWrites.push({
-          button,
-          name: "frontmost",
-          value: currentLayout === "RING" && target.focus > 0.9 ? "true" : "false",
-        });
-      }
-
-      for (const write of writes) {
-        (write.button.style[write.property] as string) = write.value;
-      }
-      for (const write of attributeWrites) {
-        if (write.name === "tabIndex") write.button.tabIndex = Number(write.value);
-        else write.button.dataset.frontmost = String(write.value);
-      }
-
-      const renderedButtons = cardRefs.current.filter(
-        (button): button is HTMLButtonElement => button !== null,
-      );
-      relaxRenderedCards(renderedButtons);
-      const stageRect = stage.getBoundingClientRect();
-      clampRenderedInside(
-        renderedButtons,
-        stageRect,
-        currentLayout === "RING",
-      );
     };
-
-    frame = requestAnimationFrame(tick);
+    rafRef.current = requestAnimationFrame(tick);
     return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-      window.removeEventListener("resize", scheduleMeasure);
-      window.clearTimeout(measureTimer);
+      cancelAnimationFrame(rafRef.current);
+      if (ringSnapRafRef.current) cancelAnimationFrame(ringSnapRafRef.current);
     };
-  }, [active, fallback, performanceMode, reduce, ref, tools.length]);
+  }, [fallback, count]);
 
-  function currentRingStep() {
-    const { width, cardWidth } = sizeRef.current;
-    const radius = Math.max(1, Math.min(0.46 * width, 1.0 * sizeRef.current.height));
-    return (cardWidth * 1.28) / radius;
-  }
 
-  const startSnap = (target: number) => {
-    if (reduceRef.current) {
-      controls.current.rotY = target;
-      snapTargetRef.current = null;
-      return;
-    }
-    snapTargetRef.current = target;
-    snapFromRef.current = controls.current.rotY;
-    snapElapsedRef.current = 0;
-    controls.current.velY = 0;
-    controls.current.velX = 0;
-  };
-
-  const snapCardToTop = (index: number) => {
-    if (layout !== "RING" || !tools.length) return;
-    const step = currentRingStep();
-    // `θ_i = i·step + phase`; `θ_i = 0` when `phase = −i·step`.
-    startSnap(-index * step);
-  };
-
-  const rotateOneStep = (direction: 1 | -1) => {
+  // Pointer / drag
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     const control = controls.current;
-    if (layout === "RING") {
-      startSnap((snapTargetRef.current ?? control.rotY) + direction * currentRingStep());
-    } else if (layout === "SPHERE") {
-      // Keyboard one-step around screen Y; no clamping.
-      const amount = direction * (Math.PI / 8);
-      orientationRef.current = quatNormalize(
-        quatMultiply(quatFromAxisAngle({ x: 0, y: 1, z: 0 }, amount), orientationRef.current),
-      );
-      control.velY = 0;
-      control.velX = 0;
-    } else if (layout === "BARREL") {
-      const countInRow = Math.max(1, Math.ceil(tools.length / 3));
-      const amount = direction * (TAU / countInRow) * 0.12;
-      control.velY += amount;
-    } else {
-      control.velY += direction * 0.12;
-    }
-  };
-
-  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    const control = controls.current;
+    cancelRingSnap();
     control.dragging = true;
     control.moved = 0;
     control.lastX = event.clientX;
     control.lastY = event.clientY;
-    control.velY = 0;
     control.velX = 0;
+    control.velY = 0;
     control.touchAxis = null;
-    snapTargetRef.current = null;
-
-    const deferTouchCapture = event.pointerType === "touch";
-    if (!deferTouchCapture) event.currentTarget.setPointerCapture?.(event.pointerId);
+    if (event.pointerType !== "touch") {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    }
   };
 
-  const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+  const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const control = controls.current;
     if (!control.dragging) return;
-
     const dx = event.clientX - control.lastX;
     const dy = event.clientY - control.lastY;
-    const touch = event.pointerType === "touch";
-    const movement = Math.hypot(dx, dy);
-    control.moved += movement;
-
-    if (movement > 2 && selectedRef.current !== null) {
-      selectedRef.current = null;
+    control.moved += Math.hypot(dx, dy);
+    if (Math.hypot(dx, dy) > 2 && selectedRef.current !== null) {
       setSelected(null);
+      selectedRef.current = null;
     }
-
-    if (touch) {
+    const isTouch = event.pointerType === "touch";
+    if (isTouch) {
       if (control.touchAxis === null) {
         if (Math.abs(dx) + Math.abs(dy) < 4) return;
         control.touchAxis = Math.abs(dx) > Math.abs(dy) ? "horizontal" : "vertical";
       }
-
-      if (layout !== "SPHERE" && control.touchAxis === "vertical") {
-        // Leave vertical gestures to page scrolling.
+      if (layoutRef.current !== "SPHERE" && control.touchAxis === "vertical") {
         control.dragging = false;
         return;
       }
       event.currentTarget.setPointerCapture?.(event.pointerId);
     }
 
-    if (layout === "RING") {
-      const radius = Math.max(
-        1,
-        Math.min(0.46 * sizeRef.current.width, sizeRef.current.height),
-      );
-      control.velY = dx / radius;
-    } else if (layout === "SPHERE") {
-      const angularStep = touch ? 0.0072 : 0.006;
-      control.velY = dx * angularStep;
-      control.velX = dy * angularStep;
+    const sensitivity = 0.005;
+    if (layoutRef.current === "SPHERE") {
+      const qYaw = new Quaternion().setFromAxisAngle(Y_AXIS, dx * sensitivity);
+      const qPitch = new Quaternion().setFromAxisAngle(X_AXIS, dy * sensitivity);
+      orientationRef.current.premultiply(qYaw).premultiply(qPitch).normalize();
+      control.velX = dx * sensitivity;
+      control.velY = dy * sensitivity;
     } else {
-      const angularStep = touch ? 0.0072 : 0.006;
-      control.velY = dx * angularStep;
-      control.velX = 0;
+      phaseRef.current += dx * sensitivity;
+      control.velX = dx * sensitivity;
+      control.velY = 0;
     }
-
     control.lastX = event.clientX;
     control.lastY = event.clientY;
   };
 
-  const endDrag = (event?: React.PointerEvent<HTMLDivElement>) => {
+  const endDrag = (event?: ReactPointerEvent<HTMLDivElement>) => {
     controls.current.dragging = false;
     controls.current.touchAxis = null;
     if (event?.currentTarget.hasPointerCapture?.(event.pointerId)) {
@@ -1098,63 +686,99 @@ export default function SkillsGallery() {
     }
   };
 
-  const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {
-    if (layout !== "RING") return;
-    const rawDelta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
-    if (!rawDelta) return;
-    event.preventDefault();
+  // Wheel for non-sphere layouts: only rotate on horizontal wheel or Shift+wheel.
+  // Vertical wheel is left to the browser for normal page scrolling.
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || fallback) return;
+    const onWheel = (event: WheelEvent) => {
+      if (layoutRef.current === "SPHERE") return;
+      const horizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY) || event.shiftKey;
+      if (!horizontal) return;
+      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      if (!delta) return;
+      event.preventDefault();
+      cancelRingSnap();
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? stage.clientWidth : 1;
+      phaseRef.current += delta * unit * 0.002;
+      controls.current.velX = 0;
+    };
+    stage.addEventListener("wheel", onWheel, { passive: false });
+    return () => stage.removeEventListener("wheel", onWheel);
+  }, [fallback]);
 
-    const control = controls.current;
-    const stageWidth = sizeRef.current.width || event.currentTarget.clientWidth;
-    const unitScale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? stageWidth : 1;
-    const radius = Math.max(1, Math.min(0.46 * sizeRef.current.width, sizeRef.current.height));
-    control.velY = 0;
-    control.rotY += (rawDelta * unitScale) / radius;
-    snapTargetRef.current = null;
-  };
-
-  const changeLayout = (next: Layout) => {
-    if (next === layout) return;
-    setLayout(next);
-    setSelected(null);
-    selectedRef.current = null;
-    snapTargetRef.current = null;
+  const rotateOneStep = (direction: 1 | -1) => {
+    const l = layoutRef.current;
+    if (l === "SPHERE") {
+      const q = new Quaternion().setFromAxisAngle(Y_AXIS, (Math.PI / 6) * direction);
+      orientationRef.current.premultiply(q).normalize();
+    } else if (l === "RING") {
+      phaseRef.current += (Math.PI / 6) * direction;
+    } else if (l === "BARREL") {
+      phaseRef.current += (Math.PI / 6) * direction; // 30deg
+    } else {
+      // helix: 1 card step
+      phaseRef.current += (TAU / 10) * direction;
+    }
+    controls.current.velX = 0;
+    controls.current.velY = 0;
   };
 
   const handleCardClick = (index: number) => {
-    const control = controls.current;
-    if (control.moved >= CLICK_DISTANCE) return;
-
-    if (layout === "RING") {
-      selectedRef.current = index;
-      setSelected(index);
-      snapCardToTop(index);
-      return;
-    }
-
+    if (controls.current.moved >= CLICK_DISTANCE) return;
     const next = selectedRef.current === index ? null : index;
-    selectedRef.current = next;
     setSelected(next);
+    selectedRef.current = next;
+    if (next !== null && layoutRef.current === "RING") {
+      cancelRingSnap();
+      const step = (30 * Math.PI) / 180;
+      const target = -next * step;
+      const current = phaseRef.current;
+      const delta = wrapAngle(target - current);
+      const start = current;
+      const end = current + delta;
+      const startTs = performance.now();
+      const dur = reduceRef.current ? 0 : 450;
+      const animateTo = (ts: number) => {
+        const t = dur <= 0 ? 1 : clamp((ts - startTs) / dur, 0, 1);
+        phaseRef.current = start + (end - start) * easeOutCubic(t);
+        if (t < 1) {
+          ringSnapRafRef.current = requestAnimationFrame(animateTo);
+        } else {
+          ringSnapRafRef.current = 0;
+        }
+      };
+      ringSnapRafRef.current = requestAnimationFrame(animateTo);
+    }
+  };
+
+  const onKeyDownCard = (event: ReactKeyboardEvent<HTMLDivElement>, index: number) => {
+    if (event.key === "ArrowLeft") { event.preventDefault(); rotateOneStep(-1); }
+    else if (event.key === "ArrowRight") { event.preventDefault(); rotateOneStep(1); }
+    else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      controls.current.moved = 0;
+      handleCardClick(index);
+    }
   };
 
   return (
     <div className="w-full">
-      <p className="mono-label mb-3 text-[9px] text-muted/70">FIG. 02 — {tools.length} TOOLS</p>
+      <p className="mono-label mb-3 text-[9px] text-muted/70">FIG. 02 — {count} FEATURED TOOLS</p>
 
       <div
-        ref={ref}
+        ref={setStageRefs}
         id="skills-stage"
-        className="relative h-[420px] w-full cursor-grab select-none overflow-hidden p-4 active:cursor-grabbing sm:h-[460px] lg:h-[520px]"
-        style={{ touchAction: "pan-y", userSelect: "none" }}
+        className="relative h-[460px] w-full cursor-grab select-none overflow-hidden active:cursor-grabbing sm:h-[560px] lg:h-[620px]"
+        style={{ touchAction: "pan-y", perspective: `${PERSPECTIVE}px`, perspectiveOrigin: "50% 50%", isolation: "isolate" }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
-        onWheel={handleWheel}
       >
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_50%,rgba(114,47,55,0.2),transparent_60%)]"
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_45%,rgba(114,47,55,0.2),transparent_62%)]"
         />
 
         {loading ? (
@@ -1166,57 +790,65 @@ export default function SkillsGallery() {
             <img src="/skills-fallback.svg" alt="" aria-hidden="true" className="h-full w-full object-contain p-2" draggable={false} />
           </div>
         ) : (
-          <div className="absolute inset-0">
+          <div
+            className="absolute left-1/2 top-1/2 h-0 w-0"
+            style={{ transformStyle: "preserve-3d" }}
+          >
             {tools.map((tool, index) => (
-              <button
+              <div
                 key={tool.name}
-                ref={(element) => {
-                  cardRefs.current[index] = element;
-                }}
-                type="button"
+                ref={(el) => { cardRefs.current[index] = el; }}
+                role="button"
+                tabIndex={0}
                 data-active={selected === index}
-                data-ring={layout === "RING"}
-                className="skill-card absolute h-[104px] w-[78px] gap-2 p-2 opacity-0 sm:h-[122px] sm:w-[92px] sm:gap-2.5 sm:p-3 lg:h-[138px] lg:w-[104px] lg:gap-3 lg:p-3.5"
-                style={
-                  {
-                    transformOrigin: "center center",
-                    background: RING_PALETTE[index % RING_PALETTE.length],
-                    "--logo-accent": index % 2 === 0 ? "#e8a3ad" : "#f3edee",
-                  } as React.CSSProperties
-                }
+                className="skill-card absolute flex items-center justify-center border border-line"
+                style={{
+                  width: CARD_W,
+                  height: CARD_H,
+                  left: 0,
+                  top: 0,
+                  transformOrigin: "center center",
+                  transformStyle: "preserve-3d",
+                  background: WINE_SHADES[index % WINE_SHADES.length],
+                  ["--logo-accent" as string]: index % 2 === 0 ? "#e8a3ad" : "#f3edee",
+                  willChange: "transform, opacity",
+                  visibility: "hidden",
+                }}
                 aria-label={`${tool.name}, ${tool.category}`}
                 aria-pressed={selected === index}
                 draggable={false}
-                onDragStart={(event) => event.preventDefault()}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  handleCardClick(index);
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "ArrowLeft") {
-                    event.preventDefault();
-                    rotateOneStep(-1);
-                  } else if (event.key === "ArrowRight") {
-                    event.preventDefault();
-                    rotateOneStep(1);
-                  } else if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    controls.current.moved = 0;
-                    handleCardClick(index);
-                  }
-                }}
+                onDragStart={(e) => e.preventDefault()}
+                onClick={(e) => { e.stopPropagation(); handleCardClick(index); }}
+                onKeyDown={(e) => onKeyDownCard(e, index)}
               >
-                <Logo name={tool.logo} className="h-7 w-7 shrink-0 sm:h-8 sm:w-8 lg:h-9 lg:w-9" />
-                <span className="line-clamp-2 max-w-full break-words px-0.5 text-center font-mono text-[10px] uppercase leading-[1.4] tracking-[0.07em] text-paper lg:text-[11px]">
-                  {tool.name}
-                </span>
-              </button>
+                {/* Front face */}
+                <div
+                  className="absolute inset-0 flex flex-col items-center justify-center gap-4 p-4"
+                  style={{ backfaceVisibility: "hidden", WebkitBackfaceVisibility: "hidden" }}
+                >
+                  <Logo name={tool.logo} className="h-[56px] w-[56px] shrink-0" />
+                  <span className="max-w-full break-words px-1 text-center font-mono text-[13px] uppercase leading-[1.35] tracking-[0.08em] text-paper">
+                    {tool.name}
+                  </span>
+                </div>
+                {/* Back face - plain, never mirrored text */}
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-0 border border-line/60"
+                  style={{
+                    backfaceVisibility: "hidden",
+                    WebkitBackfaceVisibility: "hidden",
+                    transform: "rotateY(180deg)",
+                    background: WINE_SHADES[(index + 1) % WINE_SHADES.length],
+                  }}
+                />
+              </div>
             ))}
           </div>
         )}
       </div>
 
-      {/* Mode switcher UI intentionally preserved. */}
+      {/* Mode switcher UI preserved. */}
       <div className="mt-4 grid grid-cols-1 items-center gap-4 border-t border-line pt-4 sm:grid-cols-[1fr_auto_1fr]">
         <span className="mono-label text-[9px] text-muted/70">LIVE 3D GALLERY</span>
         <div className="flex flex-wrap items-center justify-center gap-1 rounded-full border border-line bg-surface/30 p-1" role="group" aria-label="Gallery layout">
@@ -1262,7 +894,7 @@ export default function SkillsGallery() {
         </div>
       </div>
 
-      {infoOpen ? <p id="gallery-info" className="mt-3 text-[11px] leading-relaxed text-muted">Drag horizontally to spin; click a card to bring it to the top. Arrow keys rotate one step. Vertical touch scrolling still scrolls the page.</p> : null}
+      {infoOpen ? <p id="gallery-info" className="mt-3 text-[11px] leading-relaxed text-muted">Drag to spin (horizontal). On sphere, drag vertically too. Wheel rotates ring/helix/barrel. Click a card to select it. Arrow keys rotate one step.</p> : null}
 
       <div className="mt-4 flex min-h-[32px] items-center justify-between gap-4 border-t border-line pt-3">
         {selectedTool ? (
@@ -1270,7 +902,7 @@ export default function SkillsGallery() {
             {selectedTool.name}<span className="mx-2 text-wine-bright/60">·</span><span className="text-muted">{selectedTool.category}</span>
           </p>
         ) : <p className="font-mono text-[10px] text-muted/60">Select a card to see its tool and group</p>}
-        {selectedTool ? <button type="button" onClick={() => setSelected(null)} aria-label="Clear selected tool" className="shrink-0 text-muted transition-colors hover:text-paper"><CloseIcon className="h-3.5 w-3.5" /></button> : null}
+        {selectedTool ? <button type="button" onClick={() => { setSelected(null); selectedRef.current = null; }} aria-label="Clear selected tool" className="shrink-0 text-muted transition-colors hover:text-paper"><CloseIcon className="h-3.5 w-3.5" /></button> : null}
       </div>
     </div>
   );
