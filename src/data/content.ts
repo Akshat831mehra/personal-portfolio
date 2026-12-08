@@ -230,7 +230,7 @@ export const content = {
   contactForm: {
     // FormSubmit forwards the message to this inbox with no backend or API key.
     // The first submission triggers a one-time activation email — click it once.
-    endpoint: "https://formsubmit.co/ajax/akshatmehra831@gmail.com",
+    endpoint: "/.netlify/functions/contact",
     subject: "New portfolio enquiry",
     title: "Get in touch",
     kicker: "Straight to my inbox",
