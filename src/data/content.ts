@@ -228,10 +228,8 @@ export const content = {
     },
   },
   contactForm: {
-    // Submissions are handled by Netlify Forms. The hidden skeleton in
-    // public/__forms.html registers the form at deploy time.
+    // Form transport uses VITE_CONTACT_ENDPOINT (Google Apps Script /exec).
     formName: "contact",
-    endpoint: "/__forms.html",
     subject: "New portfolio enquiry",
     title: "Get in touch",
     kicker: "Straight to my inbox",

@@ -45,21 +45,28 @@ export function ContactForm() {
     setError("");
 
     try {
-      const response = await fetch(copy.endpoint, {
+      const endpoint = import.meta.env.VITE_CONTACT_ENDPOINT?.trim() ?? "";
+      if (!endpoint) throw new Error("Contact endpoint is not configured.");
+
+      const response = await fetch(endpoint, {
         method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          "form-name": copy.formName,
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({
           name: field(data, "name"),
           email: field(data, "email"),
           message: field(data, "message"),
-          subject: copy.subject,
-          "bot-field": "",
-        }).toString(),
+        }),
       });
 
-      if (!response.ok) {
-        throw new Error(`Request failed with status ${response.status}`);
+      let result: { ok?: boolean; error?: string } | null = null;
+      try {
+        result = (await response.json()) as { ok?: boolean; error?: string };
+      } catch {
+        throw new Error("Contact service returned invalid JSON.");
+      }
+
+      if (result?.ok !== true) {
+        throw new Error(result?.error ?? "Contact service rejected the message.");
       }
 
       setStatus("sent");
@@ -81,10 +88,7 @@ export function ContactForm() {
       className="relative border border-line bg-surface/30 p-5 sm:p-7"
       name={copy.formName}
       method="POST"
-      data-netlify="true"
-      netlify-honeypot="bot-field"
     >
-      <input type="hidden" name="form-name" value={copy.formName} />
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
         <p className="mono-label text-[10px] text-rose">{copy.title}</p>
         <span className="mono-label text-[9px] text-muted/60">
@@ -139,7 +143,6 @@ export function ContactForm() {
         aria-hidden="true"
         className="hidden"
       />
-      <input type="hidden" name="subject" value={copy.subject} readOnly />
 
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
         <p className="max-w-[34ch] text-[11px] leading-relaxed text-muted/70">

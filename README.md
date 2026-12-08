@@ -146,27 +146,105 @@ cards and JSON-LD) lives in `index.html`.
 
 ---
 
-## Contact form delivery
+## Contact form delivery — Google Apps Script + Google Sheets
 
-The form posts `name`, `email`, `message`, `_replyto`, `_subject`, `_template`
-and `_captcha` as JSON to `contactForm.endpoint`. The included endpoint uses
-[FormSubmit](https://formsubmit.co/documentation) to deliver messages to
-**`akshatmehra831@gmail.com`**; no backend, server secret or API key is stored
-in this repository. The submitter's email is sent as `_replyto`, and
-`contactForm.subject` controls the subject.
+The React form sends JSON `{ "name", "email", "message" }` with:
 
-**One-time setup:** FormSubmit sends an activation email to
-`akshatmehra831@gmail.com` on the first real submission. Akshat must open and
-approve that email before submissions are delivered. The form's success message
-means the form service accepted the request; it does not prove an inbox receipt.
-Until activation is completed, use the **Email me directly** `mailto` fallback
-shown on failure, or replace `contactForm.endpoint` with another form service
-(such as Formspree, Basin, or your own API). You can edit the recipient in
-`contactForm.endpoint`, `contactChannels`, and `email`; all are in
-`src/data/content.ts`. Do not commit any provider API keys.
+```http
+Content-Type: text/plain;charset=utf-8
+```
 
-The page handles sending, sent, error, honeypot, reply-to, and prefilled
-`mailto` fallback states. Run `npm run build` after changing `contactForm`.
+`text/plain` avoids an Apps Script CORS preflight. Success requires response
+JSON containing `{ "ok": true }`; `{ "ok": false, "error": "..." }`, invalid
+JSON, network failures, or `ok` omitted are shown as errors. The existing
+rendered form and error/`mailto` fallback are unchanged. Loading, sent, and
+error states remain available.
+
+### Backend source
+
+- **`apps-script/Code.gs`** — copy its contents into a Google Apps Script
+  project bound to a Google Sheet, replacing the bound project's `Code.gs`.
+  No npm package or server secret is required.
+- **Sheet:** the bound spreadsheet can start empty. `Submissions` is created
+  automatically, with headers **Timestamp, Name, Email, Message**; headers are
+  also inserted if missing. Rows are appended with a timestamp and sanitized
+  cells. Values beginning `=`, `+`, `-`, or `@` are prefixed with `'` to prevent
+  formula injection.
+- **Validation:** name is required and at most **100** characters; email must be
+  valid and at most **200**; message must contain **10–4000** characters.
+- **Concurrency:** `LockService.getScriptLock()` serializes append + CSV rebuild
+  + notification, releasing the lock afterward.
+- **One rebuilt CSV:** `portfolio-contacts.csv` is created in your Google
+  Drive once. Its Drive file ID is stored in Script Property
+  **`PORTFOLIO_CONTACTS_FILE_ID`**, reused, and overwritten; it is never
+  duplicated. Contents include a **UTF-8 BOM**, `\r\n` rows, proper quoting,
+  escaped double quotes, embedded commas/newlines, and escaped formula-cell
+  prefixes. Leave `PORTFOLIO_CONTACTS_FILE_ID` unset initially; on the first
+  successful row, an existing same-name file is adopted or one file is created
+  and its ID is saved. The script also rebuilds the CSV from all `Submissions`
+  rows after every new row. (Rebuilding this output does not rebuild any other
+  file.)
+- **Notification:** `MailApp.sendEmail()` emails **`NOTIFY_EMAIL`** a copy of
+  the new message, including name, email, received timestamp, body, sender as
+  **`replyTo`**, and the updated `portfolio-contacts.csv` attachment.
+- **Email failure:** a saved sheet row and rebuilt CSV are retained; the error
+  is logged. The post-row email attempt does not roll back the submission.
+
+### Script Properties
+
+In **Apps Script → Project Settings → Script Properties**, add:
+
+```text
+NOTIFY_EMAIL=akshatmehra831@gmail.com
+```
+
+Leave `PORTFOLIO_CONTACTS_FILE_ID` unset on first run; the script writes it.
+You can inspect it later to confirm all submissions share one Drive file.
+
+### Deploy the web app
+
+1. Create a Google Sheet (for example `Portfolio Contacts`); a `Submissions`
+   tab is not required. **Extensions → Apps Script**.
+2. Replace bound `Code.gs` with `apps-script/Code.gs`. Run `getSubmissionsSheet_`
+   or make the first test submission, and approve requested **Spreadsheet**,
+   **Drive**, and **Mail** permissions for the Google account running it.
+3. **Deploy → New deployment**, type **Web app**:
+   - **Execute as:** `Me`
+   - **Who has access:** `Anyone` / `Anyone, even anonymous`, as permitted by
+     your Workspace; the public portfolio must be able to call it.
+   - Copy the **`/exec`** web-app URL, not the **`/dev`** test URL.
+4. **Redeploy a new version** after editing `Code.gs`. Apps Script web apps do
+   not serve edits to existing deployments until redeployed.
+
+### Frontend environment
+
+Copy `.env.example` to **`.env.local`**, then set:
+
+```bash
+VITE_CONTACT_ENDPOINT=https://script.google.com/macros/s/YOUR_DEPLOYMENT_ID/exec
+```
+
+Restart `npm run dev`, or rebuild for GitHub Pages:
+
+```bash
+npm run build
+```
+
+For hosted builds (including GitHub Actions), set `VITE_CONTACT_ENDPOINT` as a
+build-time environment variable. It is inlined by Vite at **build time**; setting
+it only at runtime on GitHub Pages has no effect. The URL itself need not be
+secret, but no Apps Script authorization token or other provider secret should
+be committed. Do not push or commit local `.env*.local`, `.env`, or private
+credentials. The frontend requires no `_replyto`, `_subject`, Netlify, or
+FormSubmit fields; `replyTo` is set server-side to the validated sender.
+
+### Contact testing
+
+Submit a message containing **10–4000** characters. Check `Submissions`, the
+single `portfolio-contacts.csv`, `PORTFOLIO_CONTACTS_FILE_ID`, and
+`NOTIFY_EMAIL`. Check received mail, CSV attachment, `replyTo`, `ok`, and Apps
+Script execution logs. A test submission writes a real sheet row and sends real
+mail; remove test rows or rebuild the CSV if you do not want them retained.
 
 ---
 
