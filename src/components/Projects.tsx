@@ -10,15 +10,17 @@ export function Projects() {
     <section id="projects" className="section border-t border-line">
       <div className="container-page">
         <SectionHeading
-          kicker="Projects — 03"
+          kicker={content.headings.projects.kicker}
           title={
             <>
-              Selected work,
+              {content.headings.projects.title}
               <br />
-              <span className="text-muted/75">and what it taught me.</span>
+              <span className="text-muted/75">
+                {content.headings.projects.titleMuted}
+              </span>
             </>
           }
-          description="Infrastructure written as code, pipelines that gate themselves, and one incident that changed how I think about configuration."
+          description={content.headings.projects.description}
         />
 
         <Reveal className="mt-12 lg:mt-16">
@@ -36,10 +38,10 @@ export function Projects() {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <p className="mono-label flex items-center gap-2.5 text-[9px] text-rose">
                   <span className="h-1.5 w-1.5 rounded-full bg-rose" />
-                  Featured / Production incident
+                  {content.projectsUi.featuredLabel}
                 </p>
                 <p className="mono-label text-[9px] text-muted/60">
-                  AWS · ECS Fargate · Cloud Map
+                  {content.projectsUi.featuredMeta}
                 </p>
               </div>
 
@@ -76,10 +78,12 @@ export function Projects() {
               <article className="project-card group flex h-full flex-col">
                 <div className="flex items-start justify-between gap-4">
                   <span className="mono-label text-[9px] text-rose">
-                    Project 0{index + 1}
+                    {content.projectsUi.projectLabel} 0{index + 1}
                   </span>
                   <span className="mono-label text-[9px] text-muted/50">
-                    {project.diagram === "aws" ? "AWS" : "AZURE"}
+                    {project.diagram === "aws"
+                      ? content.projectsUi.diagramLabels.aws
+                      : content.projectsUi.diagramLabels.pipeline}
                   </span>
                 </div>
 
@@ -110,13 +114,13 @@ export function Projects() {
                       className="inline-flex items-center gap-2 font-mono text-[10px] uppercase tracking-label text-paper transition-colors hover:text-rose"
                     >
                       <GitHubIcon className="h-4 w-4" />
-                      View repository
+                      {content.projectsUi.viewRepositoryLabel}
                       <ArrowUpRight className="h-3.5 w-3.5" />
                     </a>
                   ) : (
                     <span className="inline-flex items-center gap-2 font-mono text-[10px] uppercase tracking-label text-muted/60">
                       <GitHubIcon className="h-4 w-4" />
-                      Repository link coming soon
+                      {content.projectsUi.repositoryPendingLabel}
                     </span>
                   )}
                 </div>

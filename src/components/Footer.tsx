@@ -9,22 +9,22 @@ export function Footer() {
           <a
             href="#home"
             className="flex h-9 w-9 items-center justify-center border border-wine-bright/50 font-mono text-[12px] text-paper transition-colors hover:bg-wine/25"
-            aria-label="Akshat Mehra — back to top"
+            aria-label={content.site.brandAriaLabel}
           >
-            AM
+            {content.site.brandMark}
           </a>
           <div>
             <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-paper/80">
-              © {new Date().getFullYear()} Akshat Mehra
+              © {new Date().getFullYear()} {content.name}
             </p>
             <p className="mt-1 font-mono text-[8px] uppercase tracking-[0.14em] text-muted/50">
-              DevOps Engineer · Jaipur, India
+              {content.role} · {content.location}
             </p>
           </div>
         </div>
 
         <p className="font-mono text-[9px] uppercase leading-relaxed tracking-[0.12em] text-muted/50">
-          Built with React, Three.js &amp; motion
+          {content.footer.builtWith}
         </p>
 
         <div className="flex items-center gap-4">
@@ -33,7 +33,7 @@ export function Footer() {
             target="_blank"
             rel="noreferrer"
             className="text-muted transition-colors hover:text-paper"
-            aria-label="GitHub"
+            aria-label={content.site.githubLabel}
           >
             <GitHubIcon className="h-4 w-4" />
           </a>
@@ -42,7 +42,7 @@ export function Footer() {
             target="_blank"
             rel="noreferrer"
             className="text-muted transition-colors hover:text-paper"
-            aria-label="LinkedIn"
+            aria-label={content.site.linkedinLabel}
           >
             <LinkedInIcon className="h-4 w-4" />
           </a>
@@ -50,7 +50,7 @@ export function Footer() {
             href="#home"
             className="flex items-center gap-1.5 font-mono text-[9px] uppercase tracking-label text-muted transition-colors hover:text-paper"
           >
-            Top <ArrowUpRight className="h-3 w-3" />
+            {content.footer.topLabel} <ArrowUpRight className="h-3 w-3" />
           </a>
         </div>
       </div>

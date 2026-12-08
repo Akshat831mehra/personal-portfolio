@@ -8,15 +8,17 @@ export function Credentials() {
     <section id="credentials" className="section border-t border-line">
       <div className="container-page">
         <SectionHeading
-          kicker="Credentials — 05"
+          kicker={content.headings.credentials.kicker}
           title={
             <>
-              Education &amp;
+              {content.headings.credentials.title}
               <br />
-              <span className="text-muted/75">certifications.</span>
+              <span className="text-muted/75">
+                {content.headings.credentials.titleMuted}
+              </span>
             </>
           }
-          description="The formal part of the path: a computer science degree, then Red Hat and Oracle cloud certifications."
+          description={content.headings.credentials.description}
         />
 
         <div className="mt-12 grid gap-6 lg:mt-16 lg:grid-cols-[0.9fr_1.1fr]">
@@ -26,7 +28,9 @@ export function Credentials() {
                 aria-hidden="true"
                 className="pointer-events-none absolute -right-16 -top-16 h-56 w-56 rounded-full bg-[radial-gradient(circle,rgba(114,47,55,0.35),transparent_68%)]"
               />
-              <p className="mono-label text-[9px] text-rose">Education</p>
+              <p className="mono-label text-[9px] text-rose">
+                {content.credentialsUi.educationLabel}
+              </p>
 
               <h3 className="mt-7 max-w-sm text-[1.6rem] font-medium leading-[1.2] tracking-[-0.04em] text-paper sm:text-[1.8rem]">
                 {content.education.degree}
@@ -37,13 +41,17 @@ export function Credentials() {
 
               <div className="mt-10 flex items-end justify-between gap-6 border-t border-line pt-5">
                 <div>
-                  <p className="mono-label text-[8px] text-muted/60">Years</p>
+                  <p className="mono-label text-[8px] text-muted/60">
+                    {content.credentialsUi.yearsLabel}
+                  </p>
                   <p className="mt-1.5 font-mono text-sm text-paper/90">
                     {content.education.dates}
                   </p>
                 </div>
                 <div className="text-right">
-                  <p className="mono-label text-[8px] text-muted/60">CGPA</p>
+                  <p className="mono-label text-[8px] text-muted/60">
+                    {content.credentialsUi.cgpaLabel}
+                  </p>
                   <p className="mt-1.5 font-mono text-2xl text-paper">
                     {content.education.score.replace("CGPA ", "")}
                   </p>

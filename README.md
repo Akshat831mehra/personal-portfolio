@@ -34,7 +34,7 @@ Node 20+ is recommended (the deploy workflow uses Node 22).
 | --- | --- |
 | `src/data/content.ts` | **All copy and data** — profile, experience, projects, incident, education, certifications, lifecycle stages, 31 showcase tools and skill groups. |
 | `src/data/logos.ts` | Brand SVG paths used by the logo renderer. |
-| `src/components/Hero.tsx` | Hero copy, CTAs, copyable command and the lazy hero canvas. |
+| `src/components/Hero.tsx` | Content-driven hero, CTAs, copyable command and the lazy hero canvas. |
 | `src/components/HeroSphere.tsx` | Fibonacci particle sphere, lifecycle markers, stage selector and tooltip panel. |
 | `src/components/SkillsGallery.tsx` | Draggable 3D skills gallery (SPHERE / HELIX / BARREL / RING), FX toggle and selection panel. |
 | `src/components/Logo.tsx` | Renders a brand icon, or a generic line icon for cloud services without an official mark. |
@@ -46,14 +46,50 @@ Node 20+ is recommended (the deploy workflow uses Node 22).
 
 ### Edit the content
 
-Everything user-facing is in `src/data/content.ts`:
+**Edit `src/data/content.ts`. Run `npm run dev` while editing, or run
+`npm run build` to rebuild.** No component changes are needed.
 
-- `pitch`, `about`, `aboutLong`, `workingStyle`, `quickFacts`
+Built-in page copy and data include:
+
+- `site`, `name`, `role`, `location`, `email`, `hero`, `pitch`
+- `headings` for every built-in section
+- `about`, `aboutLong`, `workingStyle`, `quickFacts`
 - `experience` (Zentek Infosoft, Emizen Tech)
-- `projects` and `incident`
-- `education`, `certifications`
+- `projects`, `projectsUi`, `incident`
+- `education`, `certifications`, `credentialsUi`
+- `contactForm`, `contactChannels`, `contactLocation`, `contactFootnote`
+- `footer`, `navigation`
 - `lifecycleNodes` (the nine hero stages and their tool lists)
-- `showcaseTools` / `content.skills` (the gallery and the full grouped list)
+- `showcaseTools` / `content.skills` (the gallery and full grouped list)
+- `extraSections`
+
+#### Add a new section
+
+Add an object to `extraSections`. A complete example:
+
+```ts
+{
+  id: "writing",                 // unique URL anchor
+  after: "projects",             // home | about | experience | projects |
+                                 // skills | credentials | contact
+  nav: "Writing",                // optional navigation label
+  kicker: "Writing — 07",
+  title: "Notes from",
+  titleMuted: "production.",     // optional second line
+  description: "Short write-ups on the failures that taught me the most.",
+  paragraphs: ["First paragraph…", "Second paragraph…"],
+  items: [
+    { title: "Zero-downtime rollbacks", meta: "Kubernetes", body: "…" },
+  ],
+  links: [{ label: "Read on Medium", href: "https://medium.com/@you" }],
+}
+```
+
+Every field except `id`, `kicker`, and `title` is optional. `paragraphs`,
+`items`, and `links` can be used together or separately. Save, then run
+`npm run dev`, or run `npm run build`. Removing an object removes its rendered
+section and navigation link. Omit `after` to place the section before Contact;
+omit `nav` to keep it out of navigation.
 
 Keep dates, metrics and claims factual — the current copy uses the supplied
 `70%` provisioning reduction, `40%` faster deployments and the production
@@ -61,7 +97,8 @@ incident exactly as provided.
 
 If you add or remove showcase tools, keep `showcaseOrder` and `toolLogos` in
 sync. The mobile gallery uses a curated subset defined by `MOBILE_TOOLS` in
-`src/components/SkillsGallery.tsx`.
+`src/components/SkillsGallery.tsx`. Page metadata (title, description, social
+cards and JSON-LD) lives in `index.html`.
 
 ---
 
@@ -75,10 +112,18 @@ sync. The mobile gallery uses a curated subset defined by `MOBILE_TOOLS` in
 - The hero sphere uses a Fibonacci distribution with additive points, shimmer,
   drag inertia and a travelling pulse. `SECURE` sits at the centre because it
   spans the whole loop.
-- The gallery projects a real 3D layout onto accessible DOM buttons each frame
+- The gallery projects real layouts onto accessible DOM buttons each frame
   (rather than CSS3D-transformed HTML), so labels stay crisp and clicks remain
-  reliable on mobile. Far cards are scaled, blurred and dimmed; drag applies
-  inertia; selecting a card brings it to the front.
+  reliable on mobile. Far cards are scaled, blurred and dimmed in 3D layouts;
+  drag applies persistent two-axis rotation plus inertia with no snap-back or
+  auto-recentering. Selecting a card opens its category panel. **RING** is a
+  motion.dev-style Ferris wheel: a large vertical wheel centered below the
+  stage, a wide shallow top arc, full-size sharp cards, in-plane tilt,
+  continuous auto-rotation, inertia, endless wrapping, and click-to-front.
+  Cards render within ±70° of the top and fade at the edges; FX adds light
+  blur/reduced brightness away from the top. Horizontal drag, swipe,
+  wheel/trackpad scroll, click snap, and Arrow keys spin it. All cards use
+  `translate3d + rotate + scale`, with no 3D/skew transforms.
 - Adaptive quality: particle count and DPR adapt to the device, the hero stops
   when off-screen or the tab is hidden, and the mobile gallery shows fewer
   cards. DPR is capped at 2 on desktop and 1.5 on mobile.
@@ -98,6 +143,30 @@ sync. The mobile gallery uses a curated subset defined by `MOBILE_TOOLS` in
 - **Project links:** set `projects[].github` in `src/data/content.ts` to the real
   repository URLs before publishing; both are currently `#`, so the cards show
   “Repository link coming soon”.
+
+---
+
+## Contact form delivery
+
+The form posts `name`, `email`, `message`, `_replyto`, `_subject`, `_template`
+and `_captcha` as JSON to `contactForm.endpoint`. The included endpoint uses
+[FormSubmit](https://formsubmit.co/documentation) to deliver messages to
+**`akshatmehra831@gmail.com`**; no backend, server secret or API key is stored
+in this repository. The submitter's email is sent as `_replyto`, and
+`contactForm.subject` controls the subject.
+
+**One-time setup:** FormSubmit sends an activation email to
+`akshatmehra831@gmail.com` on the first real submission. Akshat must open and
+approve that email before submissions are delivered. The form's success message
+means the form service accepted the request; it does not prove an inbox receipt.
+Until activation is completed, use the **Email me directly** `mailto` fallback
+shown on failure, or replace `contactForm.endpoint` with another form service
+(such as Formspree, Basin, or your own API). You can edit the recipient in
+`contactForm.endpoint`, `contactChannels`, and `email`; all are in
+`src/data/content.ts`. Do not commit any provider API keys.
+
+The page handles sending, sent, error, honeypot, reply-to, and prefilled
+`mailto` fallback states. Run `npm run build` after changing `contactForm`.
 
 ---
 

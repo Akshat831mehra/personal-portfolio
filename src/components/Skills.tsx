@@ -1,5 +1,5 @@
 import { lazy, Suspense } from "react";
-import { content } from "../data/content";
+import { content, showcaseTools } from "../data/content";
 import { Reveal } from "./ui/Reveal";
 import { SectionHeading } from "./ui/SectionHeading";
 
@@ -29,22 +29,23 @@ export function Skills() {
       <div className="container-page">
         <div className="flex flex-col justify-between gap-8 lg:flex-row lg:items-end">
           <SectionHeading
-            kicker="Showcase — 04"
+            kicker={content.headings.skills.kicker}
             title={
               <>
-                Skills<span className="text-wine-bright">.</span>
+                {content.headings.skills.title}
+                <span className="text-wine-bright">.</span>
               </>
             }
-            description="The tools behind the pipelines — from the first commit to the 3 AM alert. Spin the gallery, or read the full stack below."
+            description={content.headings.skills.description}
           />
           <Reveal delay={0.1} className="shrink-0">
             <div className="flex items-center gap-3 border-t border-line pt-4 lg:border-t-0 lg:pt-0">
-              <span className="mono-label text-[9px] text-muted/60">
-                31 tools
+              <span className="mono-label text-[10px] text-muted/70">
+                {showcaseTools.length} {content.skillsUi.toolsLabel}
               </span>
               <span aria-hidden="true" className="h-px w-6 bg-wine-bright/60" />
-              <span className="mono-label text-[9px] text-rose">
-                7 groups
+              <span className="mono-label text-[10px] text-rose">
+                {content.skills.length} {content.skillsUi.groupsLabel}
               </span>
             </div>
           </Reveal>
@@ -59,32 +60,32 @@ export function Skills() {
         <Reveal className="mt-16 lg:mt-20">
           <div className="border-t border-line">
             <div className="flex items-center justify-between py-4">
-              <p className="mono-label text-[9px] text-rose">
-                Full stack — by group
+              <p className="mono-label text-[12px] text-rose">
+                {content.skillsUi.listTitle}
               </p>
-              <p className="mono-label hidden text-[9px] text-muted/60 sm:block">
+              <p className="mono-label hidden text-[10px] text-muted/60 sm:block">
                 {content.skills.reduce(
                   (total, group) => total + group.items.length,
                   0,
                 )}{" "}
-                entries
+                {content.skillsUi.entriesLabel}
               </p>
             </div>
             <div className="grid grid-cols-1 gap-px bg-line sm:grid-cols-2 lg:grid-cols-3">
               {content.skills.map((group) => (
-                <div key={group.category} className="h-full bg-ink p-5 sm:p-6">
-                  <h3 className="font-mono text-[10px] uppercase tracking-label text-paper">
+                <div key={group.category} className="h-full bg-ink p-6 sm:p-7">
+                  <h3 className="font-mono text-[14px] uppercase tracking-label text-paper sm:text-[15px]">
                     {group.category}
                   </h3>
-                  <ul className="mt-3.5 flex flex-wrap gap-x-3 gap-y-1.5">
+                  <ul className="mt-4 flex flex-wrap gap-x-4 gap-y-2.5">
                     {group.items.map((item) => (
                       <li
                         key={item}
-                        className="flex items-center gap-1.5 font-mono text-[10px] leading-relaxed text-muted"
+                        className="flex items-center gap-2 font-mono text-[15px] leading-relaxed text-muted sm:text-[16px]"
                       >
                         <span
                           aria-hidden="true"
-                          className="h-0.5 w-0.5 shrink-0 bg-wine-bright/60"
+                          className="h-1 w-1 shrink-0 bg-wine-bright/60"
                         />
                         {item}
                       </li>

@@ -118,6 +118,14 @@
     @apply h-9 px-4 text-[10px];
   }
 
+  .form-label {
+    @apply font-mono text-[9px] uppercase tracking-label text-muted/70;
+  }
+
+  .form-input {
+    @apply mt-2 w-full rounded-[2px] border border-line bg-ink px-3.5 py-3 font-sans text-[13px] normal-case tracking-normal text-paper outline-none transition-colors duration-300 placeholder:text-muted/35 focus:border-wine-bright/70 focus:bg-surface/40;
+  }
+
   .section {
     @apply relative scroll-mt-24 py-20 sm:py-28 lg:py-32;
   }
@@ -240,37 +248,33 @@
   }
 
   .skill-card {
+    position: absolute;
+    left: 0;
+    top: 0;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 0.7rem;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 3px;
-    background:
-      linear-gradient(155deg, rgba(31, 19, 22, 0.97), rgba(13, 10, 11, 0.95));
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 0;
+    background-color: #2a1519;
     color: #f3edee;
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.045),
-      0 22px 45px -28px #000;
+      0 24px 55px -30px #000;
     transition:
       border-color 0.3s ease,
       box-shadow 0.3s ease,
       background 0.3s ease;
-    will-change: transform, filter, opacity;
-    backface-visibility: hidden;
-    -webkit-backface-visibility: hidden;
     user-select: none;
     cursor: pointer;
+    transform-origin: center center;
   }
 
   .skill-card svg {
     color: #f3edee;
     opacity: 0.82;
-    transition:
-      color 0.3s ease,
-      opacity 0.3s ease,
-      transform 0.3s ease;
+    transition: color 0.3s ease;
   }
 
   .skill-card:hover,
@@ -286,13 +290,20 @@
 
   .skill-card:hover svg,
   .skill-card[data-active="true"] svg {
-    color: #e8a3ad;
+    color: var(--logo-accent, #e8a3ad);
     opacity: 1;
-    transform: translateY(-1px);
   }
 
   .skill-card[data-active="true"] {
     border-color: #e8a3ad;
+  }
+
+  .skill-card[data-frontmost="true"] {
+    border-color: rgba(232, 163, 173, 0.72);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.06),
+      0 24px 55px -30px #000,
+      0 0 34px -12px rgba(178, 58, 72, 0.72);
   }
 
   .node-card {

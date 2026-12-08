@@ -9,12 +9,14 @@ export function About() {
         <div className="grid gap-12 lg:grid-cols-[0.92fr_1.08fr] lg:gap-20">
           <div>
             <SectionHeading
-              kicker="About — 01"
+              kicker={content.headings.about.kicker}
               title={
                 <>
-                  Systems-minded.
+                  {content.headings.about.title}
                   <br />
-                  <span className="text-muted/75">Production-tested.</span>
+                  <span className="text-muted/75">
+                    {content.headings.about.titleMuted}
+                  </span>
                 </>
               }
             />

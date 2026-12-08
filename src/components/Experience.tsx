@@ -7,15 +7,17 @@ export function Experience() {
     <section id="experience" className="section border-t border-line">
       <div className="container-page">
         <SectionHeading
-          kicker="Experience — 02"
+          kicker={content.headings.experience.kicker}
           title={
             <>
-              Production,
+              {content.headings.experience.title}
               <br />
-              <span className="text-muted/75">on the record.</span>
+              <span className="text-muted/75">
+                {content.headings.experience.titleMuted}
+              </span>
             </>
           }
-          description="Two teams, one theme: keeping real systems running and making the next deploy less painful than the last."
+          description={content.headings.experience.description}
         />
 
         <ol className="mt-14 lg:mt-16">
@@ -33,7 +35,7 @@ export function Experience() {
                     {job.current ? (
                       <span className="inline-flex items-center gap-1.5 border border-wine-bright/35 bg-wine/15 px-2 py-1 font-mono text-[8px] uppercase tracking-[0.16em] text-rose">
                         <span className="h-1 w-1 animate-pulse-dot rounded-full bg-rose" />
-                        Current
+                        {content.experienceUi.currentLabel}
                       </span>
                     ) : null}
                   </div>
